@@ -112,14 +112,14 @@ targets:
     mpi_ranks: 4
     mpi_launch: "mpiexec"
     env_load:
-      - export MODULEPATH=/home/pwdemo.stefan/pw/software/modules/linux-rocky9-broadwell:/home/pwdemo.stefan/pw/software/modules/linux-rocky9-x86_64:$MODULEPATH
+      - export MODULEPATH=/home/pwdemo.stefan/pw/software/modules/linux-rocky9-x86_64_v4:/home/pwdemo.stefan/pw/software/modules/linux-rocky9-x86_64:$MODULEPATH
       - module load gcc
-      - module load openmpi
+      - module load intel-oneapi-mpi
     directives: |
       #SBATCH --job-name=heat_cpu
-      #SBATCH --partition=cpu
-      #SBATCH --nodes=4
-      #SBATCH --ntasks-per-node=1
+      #SBATCH --partition=cpu2
+      #SBATCH --nodes=2
+      #SBATCH --ntasks-per-node=2
       #SBATCH --time=02:00:00
 
   # ---- Cloud cluster, GPU nodes ----
