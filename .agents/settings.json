@@ -19,7 +19,9 @@
       "mcp__heat__stop_ray",
       "mcp__heat__new_canvas",
       "mcp__heat__render_tiles",
-      "mcp__heat__render_status"
+      "mcp__heat__render_status",
+      "mcp__heat__launch_studio",
+      "mcp__heat__studio_status"
     ]
   },
   "hooks": {

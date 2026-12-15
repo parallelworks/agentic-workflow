@@ -63,7 +63,8 @@ MAIN AGENT — ALWAYS DELEGATE CLUSTER WORK. Check your own tool list first:
   Task tool. The names
   `site-runner`, `site-runner-mcp`, `evaluator`, `evaluator-mcp`,
   `compare-agents`, `campaign-orchestrator`, `orchestrator-mcp`,
-  `site-prep-mcp`, `ray-launcher-mcp`, `ray-runner-mcp` and `capacity-analyst` are agents,
+  `site-prep-mcp`, `ray-launcher-mcp`, `ray-runner-mcp`, `studio-launcher-mcp` and
+  `capacity-analyst` are agents,
   not procedures. Call Task with `background: false` unless you have other
   independent work to do meanwhile, so you wait for the agent's result and report
   it: in a one-shot `pw code -p` run, a background agent finishes after the
@@ -312,6 +313,27 @@ in `~/pw-fractal/<canvas-id>/`. People can push tiles by hand into the same canv
 mcp__heat__ray_status --allowedTools mcp__heat__stop_ray` and `--allowedTools
 mcp__heat__new_canvas --allowedTools mcp__heat__render_tiles --allowedTools
 mcp__heat__render_status --allowedTools mcp__heat__ray_status`.
+WORKSHOP STUDIO (not part of a campaign; run only when a human asks):
+`studio-launcher-mcp` (`--tools launch_studio,studio_status`) launches the
+security-locked-down workshop configuration of ACTIVATE Studio in
+`workflows/studio.yaml` + `workflows/studio.inputs.json` (see
+`workflows/studio.readme.md`).
+- `launch_studio(target, studio_root)` needs BOTH from the user. The compute target is a
+  `pw://<user>/<cluster>` URI, a cluster name or a sites.yaml target, and it fills
+  `resource`. The cluster must be listed as active. `studio_root` replaces `/shared` in
+  every path of the inputs (workdir, kb_root, index_base). `platform_host` comes from
+  the session's PW CLI context (`pw auth identify-platform`).
+- It REFUSES, with a WARNING and before any platform call, a Studio root in a home
+  directory: `~`, `$HOME`, a relative path, or `/home*`, `/root`, `/Users`, `/users`,
+  `/u` and similar trees. It also refuses inputs that are no longer locked down
+  (posture, custom tools, chat sharing, admins, empty secrets).
+- It stages `runs/studio-launcher-mcp-<cluster>-<NNNNNN>/` and waits up to ~9 min for the
+  session URL.
+- `studio_status([run_id])` is read-only.
+- The agent never stops the Studio. A human runs the Cleanup (`session_method: cleanup`).
+Route requests to launch or check the workshop Studio to `studio-launcher-mcp`.
+Pre-approve `--allowedTools mcp__heat__launch_studio --allowedTools
+mcp__heat__studio_status`.
 SESSION DIGESTS: `SubagentStop`/`SessionEnd` hooks in `.agents/settings.json`
 run `.agents/hooks/agent_digest.py`, which writes a redacted
 `runs/<id>/agent-digest.json` (tokens, model, turns, tool-call sequence; no

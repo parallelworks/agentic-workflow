@@ -667,3 +667,78 @@ dashboard:
 - `redraw` after a dashboard reset.
 
 Not yet run on the platform. The spike in HANDOFF.md lists what to confirm first.
+
+## Workshop Studio tools (v0.11.0, for `studio-launcher-mcp`)
+These tools are outside the campaign flow. They launch the locked-down workshop
+configuration of [ACTIVATE Studio](https://github.com/parallelworks/activate-studio)
+(`workflows/studio.yaml`, `workflows/studio.inputs.json`; see
+`workflows/studio.readme.md`). Ids are `studio-launcher-mcp-<cluster>-<NNNNNN>`,
+staged under `runs/<id>/` like the other tools' ids. `<cluster>` is the sites.yaml
+target name, or else the cluster name.
+
+`_pw()` now also allows three read-only verbs. Each prints a name or a list, never a
+credential:
+- `pw auth identify-platform`, for the platform host;
+- `pw auth whoami`, to turn a bare cluster name into `pw://<user>/<cluster>`;
+- `pw cluster list -o json`, to check that the cluster exists and is active.
+
+**`launch_studio(target, studio_root)`** runs these steps, in order:
+1. **Studio root check.** This runs first, so a refused root never reaches `pw`.
+   - A root in a home directory is refused with a `WARNING:` error that gives the
+     reasons from the readme: `~...`, `$HOME`/`$USER`, a relative path (it resolves
+     under home), `/home*`, `/homes`, `/root`, `/Users`, `/users`, `/u`, `/nethome`,
+     `/export/home`, `/var/home`, `/usr/home`, or this host's own home.
+   - The root must also be absolute, use only `[A-Za-z0-9._/-]`, have no `.`/`..`
+     component and not be `/`. `studio.yaml` passes `workdir` through
+     `eval "echo ..."` on the cluster, so the charset is a shell-injection guard as
+     well.
+2. **Template check.** `studio.inputs.json` must still be the locked-down
+   configuration, or the launch is refused:
+   - `posture: multi-strict` and `session_method: web`;
+   - `custom_tools: false`, `shared_chat_history: false` and `admins: ""`;
+   - empty `pw_api_key` and `oidc_client_secret`;
+   - the three paths under `/shared`.
+3. **Resource.** A `pw://<user>/<cluster>` URI is used as given. A sites.yaml target
+   name gives its `ssh_name`. Any other name becomes `pw://<whoami>/<name>`. A
+   cluster of the signed-in user must be listed and `active`. Another user's
+   (shared) cluster cannot be listed and is passed through.
+4. **Platform host.** `pw auth identify-platform` follows the same order as every
+   other `pw` call: `--platform-host`, `PW_PLATFORM_HOST`, `PW_CONTEXT`, then the
+   current context. So the host is the one the pw code session runs against.
+   Scheme and trailing slash are stripped.
+5. **Inputs.** Every string in the template equal to `/shared`, or starting with
+   `/shared/`, gets `studio_root` in place of `/shared`. With `/mnt/ws`, the workdir
+   becomes `/mnt/ws/studio-admin/studio-work`. Each final path is checked again.
+   `studio.yaml` is copied unmodified. Its own `/shared` logic only fills in
+   *empty* path inputs, which the template never has.
+6. **Launch.** It runs `pw workflows run --name <id>` and waits up to 9 min. A
+   launch also succeeds when the session's endpoint (`studio-workshop`) is already
+   listed: that is the readme's "Restart". A warning in the result says so.
+
+States:
+- `ready`: the workflow completed and the endpoint is listed, matched by name or by
+  the URL `expose_session` prints after `URL from endpoint.log:`.
+- `unconfirmed`: the workflow completed but no endpoint is listed. The result
+  includes the log after that marker.
+- `starting` and `failed`.
+
+The state is recorded in `studio.json`.
+
+**`studio_status([run_id])`** is read-only. It refreshes `studio.json` and re-checks
+every 20 s for up to 7 min while the workflow is running. With no run id it checks
+the newest launch.
+
+There is no stop tool. Stopping is the readme's Cleanup run
+(`session_method: cleanup`), which a human runs.
+
+Debug the inputs without launching (runs only the read-only queries):
+`python3 -I .agents/mcp/heat_server.py --studio-inputs <target> <studio_root>`.
+
+Tested on 2026-12-15:
+- `--studio-inputs` against the live CLI. It resolved `labgpu` and a `pw://` URI,
+  read the host `activate.parallel.works`, and refused an `off` cluster, an unknown
+  cluster and a `/home` root.
+- The MCP path, under a fake `pw`: `tools/list`, a `~/studio` rejection with no
+  `pw` call, and a `ready` launch whose staged `studio.yaml` is byte-identical.
+
+Not yet launched on a real cluster.

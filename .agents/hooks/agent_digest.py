@@ -20,6 +20,7 @@ Writes runs/<id>/agent-digest.json for every run or evaluation the session CREAT
   - ray-launcher-mcp: a launch_ray result carrying the run_id
   - ray-runner-mcp:  a new_canvas result carrying the canvas_id, or a render_tiles
                      result carrying the run_id
+  - studio-launcher-mcp: a launch_studio result carrying the run_id
 A tool result stored as a list of text parts (claude-code/opus) is read as its
 joined text, the same as a plain string result.
 Sessions that merely mention an id (compare-agents, the main agent) produce
@@ -32,7 +33,7 @@ only for the heat MCP tools, for allowlisted workflow-related Bash commands, and
 for Task's `subagent_type` and `background` (its prompt stays redacted); every
 other argument is replaced by "<redacted>". Tool results are reduced to an
 ok/error flag (plus status/state for the heat tools; a heat call fails only on
-status rejected, failed or not_ready). The only result text kept is an error pw
+status rejected, failed, not_ready or unconfirmed). The only result text kept is an error pw
 code itself writes (`Error: unknown tool "..."`, `Error executing Task: ...`),
 truncated to 300 characters, so a refused delegation can be diagnosed without
 reading the session store.
@@ -52,6 +53,7 @@ RUN_ID = re.compile(r"\b(site-runner(?:-mcp)?-[A-Za-z0-9._-]+?-\d{6})\b")
 PREP_ID = re.compile(r"site-prep-mcp-[A-Za-z0-9._-]+?-\d{6}")
 RAY_LAUNCH_ID = re.compile(r"ray-launcher-mcp-fleet-\d{6}")
 RAY_RUN_ID = re.compile(r"ray-runner-mcp-fleet-\d{6}")
+STUDIO_ID = re.compile(r"studio-launcher-mcp-[A-Za-z0-9._-]+?-\d{6}")
 EVAL_STEP = re.compile(r"^(evaluator-[A-Za-z0-9._-]+?-\d{6})-(?:fetch|validate)$")
 BASH_KEEP = ("pw workflows ", "python3 scripts/_site_query.py", "git remote get-url",
              "git rev-parse", "mkdir runs/", "mkdir -p runs/", "cp workflows/",
@@ -60,7 +62,7 @@ PATH_KEYS = ("file_path", "path", "pattern")
 # Heat tool statuses that mean the call did NOT do its job. Every other status
 # (submitted, polled, evaluated, listed, loaded, compared, written, ...) is a
 # success, so a new read-only tool is not miscounted as a failure.
-HEAT_FAILED = ("rejected", "failed", "not_ready")
+HEAT_FAILED = ("rejected", "failed", "not_ready", "unconfirmed")
 SUBAGENT_TYPE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 # Errors pw code itself writes about a call (never tool output or message text);
 # only these are copied, truncated, into the digest.
@@ -212,6 +214,9 @@ def digest(transcript, agent_type=None, event=None):
                         if call["tool"] == "mcp__heat__render_tiles" \
                                 and RAY_RUN_ID.fullmatch(str(call.get("run_id") or "")):
                             created[call["run_id"]] = "ray-runner-mcp"
+                        if call["tool"] == "mcp__heat__launch_studio" \
+                                and STUDIO_ID.fullmatch(str(call.get("run_id") or "")):
+                            created[call["run_id"]] = "studio-launcher-mcp"
 
     return {
         "captured_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
