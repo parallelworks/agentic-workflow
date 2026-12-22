@@ -1,0 +1,1718 @@
+# The Studio as an ACTIVATE session: docs/DEPLOY.md, How the workflow runs.
+# ACTIVATE refuses a workflow over 100 KB, so keep comments to a line or two.
+permissions:
+  - '*'
+
+'on':
+  execute:
+    inputs:
+      resource_and_execution:
+        label: Resource & Execution
+        type: group
+        collapsed: false
+        items:
+          resource:
+            label: Resource Target
+            type: compute-clusters
+            autoselect: true
+            optional: false
+          scheduler:
+            label: Submit as a Scheduler Job
+            type: boolean
+            default: false
+            hidden: ${{ inputs.resource_and_execution.resource.schedulerType == '' }}
+            tooltip: |
+              On, the whole stack runs as one batch job on a compute node,
+              submitted in the resource's scheduler dialect (Slurm or PBS),
+              optionally with a vLLM model serve on the node's GPUs; the app
+              ends with the walltime and relaunches reuse the corpus, index,
+              and session names. Off, the app runs on the login node and
+              outlives the workflow. Scheduler placement runs the container
+              source only.
+      slurm:
+        label: Slurm Job
+        type: group
+        collapsed: false
+        hidden: ${{ inputs.resource_and_execution.resource.schedulerType != 'slurm' || inputs.resource_and_execution.scheduler == false }}
+        items:
+          account:
+            label: Account
+            type: slurm-accounts
+            resource: ${{ inputs.resource_and_execution.resource }}
+            optional: true
+            ignore: ${{ inputs.resource_and_execution.resource.schedulerType != 'slurm' || inputs.resource_and_execution.scheduler == false }}
+            tooltip: Scheduler account for the job (--account).
+          partition:
+            label: Partition
+            type: slurm-partitions
+            resource: ${{ inputs.resource_and_execution.resource }}
+            optional: true
+            ignore: ${{ inputs.resource_and_execution.resource.schedulerType != 'slurm' || inputs.resource_and_execution.scheduler == false }}
+            tooltip: Partition with the GPUs (--partition). Empty uses the cluster default.
+          qos:
+            label: Quality of Service
+            type: slurm-qos
+            resource: ${{ inputs.resource_and_execution.resource }}
+            optional: true
+            ignore: ${{ inputs.resource_and_execution.resource.schedulerType != 'slurm' || inputs.resource_and_execution.scheduler == false }}
+            tooltip: QOS for the job (--qos), where the site requires one.
+          walltime:
+            label: Walltime
+            type: string
+            default: '02:00:00'
+            tooltip: The stack ends with the job (--time). Relaunching reuses the corpus, index, and session names.
+          scheduler_directives:
+            label: Extra Scheduler Directives
+            type: string
+            default: ''
+            optional: true
+            tooltip: Semicolon-separated sbatch directives without the #SBATCH prefix, e.g. a --gres=gpu:<type>:<count> request on systems that require an explicit GRES.
+      pbs:
+        label: PBS Job
+        type: group
+        collapsed: false
+        hidden: ${{ inputs.resource_and_execution.resource.schedulerType != 'pbs' || inputs.resource_and_execution.scheduler == false }}
+        items:
+          account:
+            label: Account
+            type: string
+            default: ''
+            optional: true
+            tooltip: Allocation for the job (-A).
+          queue:
+            label: Queue
+            type: string
+            default: ''
+            optional: true
+            tooltip: Queue for the job (-q). Empty uses the cluster default.
+          walltime:
+            label: Walltime
+            type: string
+            default: '02:00:00'
+            tooltip: The stack ends with the job (-l walltime=). Relaunching reuses the corpus, index, and session names.
+          scheduler_directives:
+            label: Extra Scheduler Directives
+            type: string
+            default: '-l select=1:ngpus=1'
+            optional: true
+            tooltip: Semicolon-separated qsub directives without the #PBS prefix; the select statement names the node shape the site requires.
+      session_settings:
+        label: Session
+        type: group
+        collapsed: false
+        items:
+          session_name:
+            label: Session Name
+            type: string
+            default: studio
+            tooltip: >-
+              Session and endpoint name, and also the URL subdomain, so keep it stable
+              across relaunches. Shell variables are expanded, so a name like
+              studio-${USER} gives each person their own session and URL where several
+              people launch the same workflow.
+          unique_suffix:
+            label: Append Port to Session Name
+            type: boolean
+            default: false
+            tooltip: Appends the app port to the session name so each launch gets a unique URL. Leave off for a stable URL that survives relaunches.
+          session_method:
+            label: Session Method
+            type: dropdown
+            default: web
+            options:
+              - label: Web (endpoint URL)
+                value: web
+              - label: E2E test (verify & tear down)
+                value: e2e
+              - label: Cleanup (stop this session's Studio)
+                value: cleanup
+            tooltip: |
+              Web     → pw endpoints http exposes the app at a root URL.
+              E2E     → launch everything, assert HTTP 200 at /healthz, tear down, exit.
+              Cleanup → stop the Studio of the session named above, then exit; other Studios keep running.
+      app_settings:
+        label: App & Bundle
+        type: group
+        collapsed: true
+        items:
+          app_name:
+            label: App Name
+            type: string
+            default: Studio
+            tooltip: Product name shown in the interface (APP_NAME).
+          icon_path:
+            label: Brand Icon Path
+            type: string
+            default: ''
+            optional: true
+            tooltip: >-
+              Image used as the interface brand icon, the browser tab icon,
+              the installed app's icon and the iPhone and iPad Home Screen
+              icon (APP_ICON); a square PNG of 512 pixels suits all of them.
+              Either an https URL, or an absolute path on the resource, in
+              which case stage the file first; a container deployment binds
+              it into the container read only. One that cannot be shown is
+              named in Settings, General, Appearance, and the Studio mark is
+              shown instead.
+          icon_path_dark:
+            label: Brand Icon Path (dark mode)
+            type: string
+            default: ''
+            optional: true
+            tooltip: Icon variant for dark mode; same rules as the light icon. Empty reuses the light icon.
+          banner_text:
+            label: Classification Banner
+            type: string
+            default: ''
+            optional: true
+            tooltip: >-
+              Banner text across the top of the app, e.g. the CUI marking. The platform draws
+              its own banner around an embedded session, so this one appears only when the app
+              is opened on its own; editable later in Settings.
+          banner_color:
+            label: Classification Banner Color
+            type: string
+            default: ''
+            optional: true
+            tooltip: Banner background as #rrggbb. Empty uses green (#24612e). Text color follows the background.
+          suggested_prompts:
+            label: Chat Starter Prompts
+            type: string
+            default: ''
+            optional: true
+            tooltip: Semicolon-separated example questions shown on the empty chat page. Empty keeps the app defaults; editable later in Settings.
+          workdir:
+            label: Work Directory
+            type: string
+            default: ${HOME}/studio-work
+            tooltip: Directory on the resource where the app is unpacked and run, with its settings, chats and index unless Index Directory is set. Where the resource has /shared, the default is /shared/<you>/studio-work.
+          source:
+            label: App Source
+            type: dropdown
+            default: github
+            options:
+              - label: Container (Apptainer image; pinned runtime, no build on the resource)
+                value: container
+              - label: GitHub release (download the Linux app)
+                value: github
+              - label: Bundle (bucket or pre-staged; for air-gapped systems)
+                value: bundle
+            tooltip: |
+              Container → run a prebuilt Apptainer image of the Linux app
+              (deploy/app-go.def; each release publishes one to ghcr.io), so
+              host differences stop mattering.
+              GitHub release → download the Linux app of a release from GitHub
+              (needs outbound HTTPS to github.com); nothing is built on the
+              resource.
+              Bundle → the same Linux app (deploy/make_bundle.sh), pulled from the
+              bucket or pre-staged at <workdir>/bundle-prestage.tar.gz; nothing is
+              fetched from the internet.
+          container_dir:
+            label: Container Scratch Directory
+            type: string
+            default: /tmp/studio-container
+            hidden: ${{ inputs.app_settings.source != 'container' }}
+            tooltip: >-
+              Where the image and its expanded sandbox live on the resource.
+              Keep this on node-local disk, since it is derived from the image
+              and costs nothing to recreate, while a shared filesystem charges
+              for the space and extracts far more slowly.
+          image_path:
+            label: Container Image
+            type: string
+            default: ''
+            optional: true
+            hidden: ${{ inputs.app_settings.source != 'container' }}
+            tooltip: Path to the .sif on the resource, a platform bucket URI (pw://user/bucket/studio.sif), or a library/docker URI the container runtime can pull. Several may be listed, separated by semicolons, and the first that works is used, so a shared copy can name a bucket behind it. Empty looks for studio.sif in the work directory.
+          repo_url:
+            label: Repository URL
+            type: string
+            default: https://github.com/parallelworks/activate-studio
+            hidden: ${{ inputs.app_settings.source == 'bundle' }}
+            tooltip: Repository whose releases carry the Linux app (activate-studio-linux-x86_64.tar.gz).
+          git_ref:
+            label: Release
+            type: string
+            default: main
+            hidden: ${{ inputs.app_settings.source == 'bundle' }}
+            tooltip: A release tag (such as v1.190), or main for the current Stable release.
+          rundir:
+            label: Run Directory
+            type: string
+            default: ${PW_PARENT_JOB_DIR}
+            hidden: true
+          bundlebucket:
+            label: Bundle Bucket
+            type: bucket
+            optional: true
+            tooltip: Bucket holding the deployment bundle built by deploy/make_bundle.sh. If the platform bucket API is unavailable, pre-stage the bundle on the resource as <workdir>/bundle-prestage.tar.gz instead; the pull step falls back to it.
+          self_url:
+            label: Public Studio URL
+            type: string
+            default: ''
+            optional: true
+            tooltip: The session URL this deployment is reached at (e.g. https://my-studio.example). Campaign agents running on other systems use it to reach the task board; empty keeps the board local-only. Copy link uses it as the address links start with, so give a fixed subdomain; empty uses the address the page is open at.
+          bundle_file:
+            label: Bundle File
+            type: string
+            default: studio-bundle.tar.gz
+            tooltip: Filename of the bundle in the bucket. Bump to roll to a newer build.
+          refresh_software:
+            label: Load Latest Bundle
+            type: boolean
+            default: false
+            tooltip: Replace the app in the work directory even when it came from the same release or bundle file; the index, settings and credentials are kept.
+          office_runtime:
+            label: LibreOffice Runtime (bucket)
+            type: string
+            optional: true
+            tooltip: Bucket path of an office-runtime.tar.gz (the official LibreOffice Linux binaries repacked as a relocatable directory). Pulled and cached once per host when soffice is absent, like the Node runtime, so Word, PowerPoint and Excel files render as pages. Leave empty to fall back to extracted-text previews.
+          app_port:
+            label: App Port
+            type: number
+            default: 0
+            hidden: true
+      kb_settings:
+        label: Knowledge Base
+        type: group
+        collapsed: false
+        items:
+          kb_root:
+            label: Knowledge Base Directory
+            type: string
+            default: ${HOME}/knowledge-base
+            tooltip: The directory to index and serve. Created if missing; point it at an existing corpus to work over it. Where the resource has /shared, the default is /shared/<you>/knowledge-base.
+          index_base:
+            label: Index Directory
+            type: string
+            default: ''
+            optional: true
+            tooltip: Where the search index, settings, and credential store live. Empty keeps them in <workdir>/data/index; set an absolute path (e.g. a /shared location) to survive work-directory rebuilds.
+          starter_dirs:
+            label: Starter Directories
+            type: string
+            default: ''
+            optional: true
+            tooltip: Comma-separated directory names for a knowledge base that is new or empty (e.g. papers,software,datasets). Empty uses the default set, and a knowledge base that already holds content is never touched.
+          starter_bundle:
+            label: Starter Knowledge Base (bucket)
+            type: string
+            default: ''
+            optional: true
+            tooltip: Tarball pulled and extracted into an empty knowledge base on first launch, so a fresh deployment starts with a working corpus. Takes a bucket URI, a path on the resource, or several of either separated by semicolons, in which case the first that works is used. A knowledge base that already has content is never touched. Scheduler placement only.
+          kb_label:
+            label: Knowledge Base Label
+            type: string
+            default: Knowledge Base
+            tooltip: Display name in the interface.
+          mission:
+            label: Mission and Context
+            type: string
+            optional: true
+            tooltip: One short paragraph on what this Studio is for; injected into the assistant's system prompt and editable later in Settings.
+          libraries:
+            label: Additional Libraries
+            type: string
+            optional: true
+            tooltip: |
+              Other indexes this Studio mounts read only, as a JSON list. Each entry
+              needs an id and an indexRoot (a GUFI tree); a label and a sourceRoot
+              (where the files are, when they are on this host) are optional.
+              Example: [{"id":"scratch","label":"Scratch","indexRoot":"/gufi/scratch"}]
+          sections:
+            label: Visible Sections
+            type: string
+            optional: true
+            tooltip: |
+              Comma-separated list of the sections to show, from chat, library,
+              search, query, overview, history, agents, workflows. Leave empty for all of them.
+              "library,search,overview" makes the Studio an index viewer with no assistant.
+          workflows:
+            label: Offered Workflows
+            type: string
+            optional: true
+            tooltip: |
+              Comma-separated workflows to offer as tiles on the Workflows tab, in
+              order: account workflow names, marketplace/<slug>, or
+              github.com/<owner>/<repo>[/path][@ref]. Each viewer runs them under
+              their own account.
+              Administrators can also pick them in Settings, Workflows, from the
+              workflows on the account this Studio is deployed under.
+          build_gufi:
+            label: Build GUFI Index Engine
+            type: boolean
+            default: true
+            hidden: true
+            tooltip: Kept for saved inputs. GUFI ships built in the app, so nothing is built on the resource.
+          run_index:
+            label: Index on Launch
+            type: boolean
+            default: true
+            tooltip: Start a full index (metadata, text extraction, embeddings) once the server answers; the Studio serves while it builds. Turn off for a relaunch on an unchanged corpus, which the server keeps in sync as files change.
+      model_settings:
+        label: Models (optional)
+        type: group
+        collapsed: true
+        items:
+          posture:
+            label: Deployment Posture
+            type: dropdown
+            default: single
+            options:
+              - label: Single user (no identity, deployment credential only)
+                value: single
+              - label: Multi-user, shared credential (no key collection)
+                value: multi-shared
+              - label: Multi-user, personal keys allowed
+                value: multi-personal
+              - label: Multi-user, personal keys required
+                value: multi-strict
+            tooltip: |
+              Single user runs with no platform identity and never creates the
+              per-user credential store. Multi-user postures verify the platform
+              identity header; shared keeps everyone on the deployment credential
+              with key collection hard-disabled, personal lets users add their own
+              model keys, strict requires them for chat. Multi-user postures need
+              the platform host below, and require every request to be signed in
+              (AUTH_REQUIRED=1), which personal spaces need.
+          platform_host:
+            label: Platform Host (multi-user postures)
+            type: string
+            default: ''
+            optional: true
+            tooltip: Platform host for identity verification, e.g. activate.parallel.works; the JWKS path is appended automatically. Ignored for the single-user posture, except by ACTIVATE sign-in under Sign-in and Sharing.
+          pw_api_key:
+            label: Platform API key
+            tooltip: A platform API key from your ACTIVATE account (Account, API keys), not an AI gateway or model key. The Studio's own housekeeping authenticates with it (renewing its sign-in, registering the grounded model, image descriptions while indexing, reading its workflow collection), so the host never depends on a pw login that expires. On a Studio several people use it is never used for a person's work; each person signs in with ACTIVATE under Settings, Accounts. Left empty, the Studio uses the host's pw CLI sign-in.
+            type: string
+            default: ''
+            optional: true
+          gateway_url:
+            label: Gateway Base URL
+            type: string
+            default: ''
+            optional: true
+            tooltip: Override the OpenAI-compatible endpoint base URL (defaults to the ACTIVATE platform gateway).
+          serve:
+            label: Serve a Model in the Job
+            type: boolean
+            default: false
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: Scheduler placement only. Start vLLM on the job's GPUs and point the Studio at it; off, the Studio uses the gateway settings above.
+          model_dir:
+            label: Model Directory
+            type: string
+            default: ''
+            optional: true
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: HuggingFace-format model directory on the resource. Empty derives <workdir>/models/<model id>. Downloaded on the login node when missing and a model id is set; a read-only shared copy is served in place, so one copy covers every user.
+          hf_model_id:
+            label: HuggingFace Model ID
+            type: string
+            default: ''
+            optional: true
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: Downloaded into the model directory when it does not exist yet.
+          hf_token:
+            label: HuggingFace Token
+            type: string
+            default: ''
+            optional: true
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+          served_name:
+            label: Served Model Name
+            type: string
+            default: model
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+          vllm_image:
+            label: vLLM Image (bucket or path)
+            type: string
+            default: ''
+            optional: true
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: Bucket URI or path of the vLLM Apptainer image, or several separated by semicolons, the first that works being used. Staged beside the Studio image and cached on the resource.
+          gpu_ids:
+            label: GPU IDs
+            type: string
+            default: '0'
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: CUDA_VISIBLE_DEVICES for the model server. The Studio itself needs no GPU.
+          vllm_args:
+            label: vLLM Arguments
+            type: string
+            default: '--tensor-parallel-size 1 --gpu-memory-utilization 0.92 --max-model-len 32768'
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: Tool-call and reasoning parsers are model-specific; a Gemma 4 model wants --tool-call-parser gemma4 --reasoning-parser gemma4 and its chat template, a Qwen model --tool-call-parser qwen3_coder --reasoning-parser qwen3.
+          register_openai:
+            label: Register the Model in the Catalog
+            type: boolean
+            default: true
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: Also expose the served model as a platform model (pw endpoints --openai), so other tools can use it while the job runs.
+          model_endpoint_name:
+            label: Model Endpoint Name
+            type: string
+            default: ''
+            optional: true
+            hidden: ${{ inputs.resource_and_execution.scheduler != true }}
+            tooltip: >-
+              Platform endpoint name for the served model, expanded like the session
+              name, so gemma-${USER} gives each person their own. Empty derives
+              <session name>-model.
+      access_settings:
+        label: Sign-in and Sharing (optional)
+        type: group
+        collapsed: true
+        items:
+          admins:
+            label: Administrators
+            type: string
+            default: ''
+            optional: true
+            tooltip: Who changes the main library and the Studio's settings where people sign in, besides you as the deployment's owner. User names, ids, e-mail addresses or group:NAME, separated by commas or spaces, such as ada, group:studio-admins. Everyone else reads the main library only. Sets STUDIO_ADMINS.
+          bucket_endpoints:
+            label: Bucket Endpoints
+            type: string
+            default: ''
+            optional: true
+            tooltip: The only hosts people may choose as an ACTIVATE bucket's endpoint, separated by commas, such as s3.storage.example.com:9443 (port 443 where none is given). Empty, nobody chooses one and each store is asked at its own address. Sets STUDIO_BUCKET_ENDPOINTS.
+          shared_chat_history:
+            label: Shared Chat History
+            type: boolean
+            default: false
+            tooltip: Everyone signed in can read everyone's chats, under All chats, and only a chat's owner changes it. Answers can quote files from people's own libraries, so this shares those quotes too. Off, each person sees only their own; an administrator can still turn it on in Settings, General, AI features. Sets CHAT_SHARED_HISTORY=1.
+          oidc_client_id:
+            label: ACTIVATE Sign-in Client ID
+            type: string
+            default: ''
+            optional: true
+            tooltip: The client ID of a web application registered for this Studio in ACTIVATE (Organization, Settings, Applications; a feature preview), so people sign in once in the Studio's own tab. Needs the platform host above and the Public Studio URL, a fixed subdomain, whose /api/auth/callback is the registered redirect URI. See docs/DEPLOY.md, Registering the Studio with ACTIVATE.
+          oidc_client_secret:
+            label: ACTIVATE Sign-in Client Secret
+            type: string
+            default: ''
+            optional: true
+            tooltip: That application's client secret. Empty, the Studio signs in as a public client with PKCE alone.
+          custom_tools:
+            label: Custom tools
+            type: boolean
+            default: true
+            tooltip: Off for a deployment holding CUI unless it needs them. A custom tool runs a command as the Studio's own account, which reads every person's chats and kept sign-ins. Off sets STUDIO_CUSTOM_TOOLS=0, which hides them in Settings and runs none; saved ones are kept.
+jobs:
+  # For both placements: where the Studio's two folders are (docs/DEPLOY.md, Where the Studio keeps its data).
+  setup:
+    outputs:
+      WORKDIR: ${{ needs.setup.steps.dirs.outputs.WORKDIR }}
+      KB_ROOT: ${{ needs.setup.steps.dirs.outputs.KB_ROOT }}
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: Create directories
+        id: dirs
+        run: |
+          # The person's folder under /shared, where there is one or they can make it.
+          MY="/shared/$(id -un)" RISK= KEEP=
+          if [ -d "$MY" ]; then [ -w "$MY" ]; else [ -w /shared ]; fi || MY=
+          case "${{ inputs.resource_and_execution.resource.provider }}" in
+            aws*|google*|gcp*|azure*|oci*|openstack*)
+              # RISK: home is not on shared storage, as internal/cloudhome reads the mounts.
+              awk -v h="$(cd ~ && pwd -P)/" '
+                { m = $2; sub(/\/*$/, "/", m) }
+                index(h, m) == 1 && length(m) >= n { n = length(m); shared = $3 ~ /^(nfs[34]?|lustre|beegfs|gpfs|cifs|smb3|panfs|wekafs|ceph.*)$/ }
+                END { exit shared }' /proc/mounts && RISK=1 ;;
+          esac
+          place() { # $1 the input, $2 its default under home, $3 its label, $4 set where losing it loses no data
+            P="$(eval "echo ${1:-\$HOME/$2}")"
+            case "$1" in
+              ''|"\${HOME}/$2")
+                if [ -n "$MY" ] && [ -z "$KEEP" ] && [ -z "$(ls -A "$P" 2>/dev/null)" ] \
+                  && mkdir -p -m 700 "$MY" "$MY/$2" && [ -w "$MY/$2" ]; then
+                  P="$MY/$2"
+                  echo "$3: $P, since this computer has /shared." >&2
+                fi ;;
+            esac
+            case "$RISK$4$P" in
+              1"$HOME"/*)
+                echo "WARNING: $3 $P is under home on this cloud cluster, on its own disks: it can be lost when its nodes are replaced, as for maintenance, and when it is destroyed." >&2
+                echo "WARNING: To keep it, stop the Studio, copy that folder to ${MY:-shared storage attached to the cluster}${MY:+/${P##*/}}, and launch with $3 set to the copy." >&2 ;;
+            esac
+            echo "$P"
+          }
+          WORKDIR="$(place '${{ inputs.app_settings.workdir }}' studio-work 'Work Directory' "${{ inputs.kb_settings.index_base }}")"
+          # A deployment that stays under home keeps its knowledge base there too.
+          [ "$WORKDIR" != "$HOME/studio-work" ] || KEEP=1
+          KB_ROOT="$(place '${{ inputs.kb_settings.kb_root }}' knowledge-base 'Knowledge Base Directory')"
+          mkdir -p "$WORKDIR" "$KB_ROOT" || exit 1
+          if [ -n "${{ inputs.kb_settings.index_base }}" ]; then
+            mkdir -p "${{ inputs.kb_settings.index_base }}"
+          fi
+          echo "WORKDIR=$WORKDIR" >> $OUTPUTS
+          echo "KB_ROOT=$KB_ROOT" >> $OUTPUTS
+  get_ports:
+    if: ${{ inputs.resource_and_execution.scheduler != true }}
+    outputs:
+      APP_PORT: ${{ needs.get_ports.steps.ports.outputs.APP_PORT }}
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: Get open port
+        id: ports
+        run: |
+          if [[ ${{ inputs.app_settings.app_port }} == "0" ]]; then
+            APP_PORT=$(pw agent open-port)
+          else
+            APP_PORT=${{ inputs.app_settings.app_port }}
+          fi
+          echo "App port: $APP_PORT"
+          echo APP_PORT=$APP_PORT >> $OUTPUTS
+  pull_software:
+    if: ${{ inputs.resource_and_execution.scheduler != true }}
+    needs:
+      - setup
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: Put the app in place
+        run: |
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ]; then
+            echo "Cleanup run; nothing to pull."
+            exit 0
+          fi
+          if [ "${{ inputs.app_settings.source }}" = "container" ]; then
+            CDIR="${{ inputs.app_settings.container_dir }}"
+            [ -n "$CDIR" ] || CDIR="${{ needs.setup.outputs.WORKDIR }}"
+            mkdir -p "$CDIR" || { echo "ERROR: cannot create $CDIR"; exit 1; }
+            cd "$CDIR"
+            IMG="${{ inputs.app_settings.image_path }}"
+            [ -n "$IMG" ] || IMG="$PWD/studio.sif"
+            command -v apptainer >/dev/null 2>&1 || command -v singularity >/dev/null 2>&1 || \
+              { echo "ERROR: neither apptainer nor singularity is on the resource"; exit 1; }
+            RUNTIME="$(command -v apptainer || command -v singularity)"
+            case "$IMG" in
+              pw://*|s3://*|gs://*|az://*)
+                echo "Staging image from bucket: $IMG"
+                # The CLI's progress bar would fill the run log.
+                pw buckets cp "$IMG" "$PWD/studio.sif" > bucket-cp.log 2>&1 \
+                  || { echo "ERROR: bucket copy failed"; tr '\r' '\n' < bucket-cp.log | tail -3; exit 1; }
+                echo "staged image: $(du -h "$PWD/studio.sif" | cut -f1)"
+                IMG="$PWD/studio.sif" ;;
+              *://*)
+                echo "Pulling image $IMG ..."
+                "$RUNTIME" pull -F "$PWD/studio.sif" "$IMG" || { echo "ERROR: image pull failed"; exit 1; }
+                IMG="$PWD/studio.sif" ;;
+            esac
+            [ -f "$IMG" ] || { echo "ERROR: container image not found: $IMG"; exit 1; }
+            # Some login nodes cannot mount a SIF (no squashfs): expand it once to a sandbox.
+            if "$RUNTIME" exec "$IMG" true 2>/dev/null; then
+              echo "$IMG" > .image
+            else
+              echo "Runtime cannot mount the image directly (no squashfs); expanding to a sandbox."
+              command -v unsquashfs >/dev/null 2>&1 || { echo "ERROR: no squashfs support and unsquashfs is unavailable"; exit 1; }
+              if [ -d sandbox ] && [ -f .sandbox-src ] && [ "$(cat .sandbox-src)" = "$IMG:$(stat -c %Y "$IMG")" ]; then
+                echo "Sandbox already expanded from this image."
+              else
+                FS_ID=$("$RUNTIME" sif list "$IMG" | awk -F'|' '$5 ~ /Squashfs/ { gsub(/ /, "", $1); print $1; exit }')
+                [ -n "$FS_ID" ] || { echo "ERROR: no squashfs partition found in $IMG"; exit 1; }
+                rm -rf sandbox rootfs.squash
+                "$RUNTIME" sif dump "$FS_ID" "$IMG" > rootfs.squash || { echo "ERROR: could not read the image partition"; exit 1; }
+                # -no-xattrs: the destination often refuses them.
+                unsquashfs -q -f -no-xattrs -d sandbox rootfs.squash || { echo "ERROR: sandbox expansion failed"; exit 1; }
+                rm -f rootfs.squash
+                echo "$IMG:$(stat -c %Y "$IMG")" > .sandbox-src
+              fi
+              echo "$PWD/sandbox" > .image
+              case "${{ inputs.app_settings.image_path }}" in
+                *://*) rm -f "$IMG" ;;
+              esac
+            fi
+            cp .image "${{ needs.setup.outputs.WORKDIR }}/.image"
+            echo "container: $(cat .image) ($("$RUNTIME" --version))"
+            exit 0
+          fi
+          cd "${{ needs.setup.outputs.WORKDIR }}" || exit 1
+          set -e
+          # .bundle names where the app came from; a relaunch on the same one keeps it.
+          ASSET=activate-studio-linux-x86_64.tar.gz
+          if [ "${{ inputs.app_settings.source }}" = "github" ]; then
+            REF="${{ inputs.app_settings.git_ref }}"
+            # Anything but a release tag, main included, is the current Stable release.
+            case "$REF" in v[0-9]*) TAG="$REF" ;; *) TAG=linux ;; esac
+            URL="$(printf '%s' "${{ inputs.app_settings.repo_url }}" | sed 's|/*$||; s|\.git$||')/releases/download/$TAG/$ASSET"
+            SUM="$(curl -fsSL --retry 3 "$URL.sha256" | awk '{print $1}')" || true
+            [ -n "$SUM" ] || { echo "ERROR: no $ASSET in release $TAG ($URL.sha256)"; exit 1; }
+            KEY="github:$TAG:$SUM"
+          else
+            BUNDLE="${{ inputs.app_settings.bundle_file }}"
+            KEY="bundle:$BUNDLE"
+          fi
+          # Following Stable, an app updated from the Studio is kept unless Stable is newer.
+          HAVE="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' payload/app/build-info.json 2>/dev/null | head -n 1)"
+          NEWER=0
+          if [ "${{ inputs.app_settings.source }}" = "github" ] && [ "$TAG" = linux ] && [ -n "$HAVE" ] && [ "$(cat .bundle 2>/dev/null)" != "$KEY" ]; then
+            WANT="$(curl -fsSL --retry 3 "${URL%.tar.gz}.manifest.json" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n 1)"
+            if [ -n "$WANT" ] && [ "$(printf '%s\n%s\n' "$WANT" "$HAVE" | sort -V | tail -n 1)" = "$HAVE" ]; then NEWER=1; fi
+          fi
+          if [ -x payload/app/bin/studio-server ] && [ "${{ inputs.app_settings.refresh_software }}" != "true" ] && [ "$NEWER" = 1 ]; then
+            echo "The app in place ($HAVE) was updated from the Studio and is not older than Stable ($WANT); kept. Turn on Load Latest Bundle to replace it."
+          elif [ -x payload/app/bin/studio-server ] && [ "$(cat .bundle 2>/dev/null)" = "$KEY" ] && [ "${{ inputs.app_settings.refresh_software }}" != "true" ]; then
+            echo "The app is in place ($KEY)."
+          else
+            rm -f incoming.tar.gz
+            if [ "${{ inputs.app_settings.source }}" = "github" ]; then
+              echo "Downloading $URL ..."
+              curl -fsSL --retry 3 -o incoming.tar.gz "$URL"
+              echo "$SUM  incoming.tar.gz" | sha256sum -c - >/dev/null || { echo "ERROR: the download does not match its checksum"; exit 1; }
+            else
+              echo "Pulling bundle $BUNDLE ..."
+              # Bucket inputs are objects; without .uri the copy fails silently.
+              pw buckets cp "${{ inputs.app_settings.bundlebucket.uri }}/$BUNDLE" ./incoming.tar.gz > bucket-cp.log 2>&1 || {
+                tr '\r' '\n' < bucket-cp.log | tail -3
+                if [ -f bundle-prestage.tar.gz ]; then
+                  echo "Bucket pull failed; using pre-staged bundle-prestage.tar.gz"
+                  cp bundle-prestage.tar.gz incoming.tar.gz
+                else
+                  echo "ERROR: bundle pull failed and no pre-staged bundle found"; exit 1
+                fi
+              }
+            fi
+            if ! tar -tzf incoming.tar.gz activate-studio/app/bin/studio-server >/dev/null 2>&1; then
+              echo "ERROR: this is not the Studio's Linux app (no activate-studio/app/bin/studio-server)."
+              echo "A bundle made before the Go version carries the Node server; make one with deploy/make_bundle.sh."
+              exit 1
+            fi
+            rm -rf payload.new
+            mkdir payload.new
+            tar -xzf incoming.tar.gz -C payload.new --strip-components=1
+            rm -f incoming.tar.gz
+            # The window shells and the installer are the desktop's.
+            rm -rf payload.new/bin payload.new/share payload.new/install.sh payload.new/uninstall.sh
+            payload.new/app/bin/studio-server routes >/dev/null || { echo "ERROR: the Studio's server does not run here (it needs glibc 2.28 or later)"; exit 1; }
+            rm -rf payload.prev
+            if [ -d payload ]; then mv payload payload.prev; fi
+            mv payload.new payload
+            echo "$KEY" > .bundle
+          fi
+          # The Node version kept its index, settings and credentials in app/index.
+          if [ -d app/index ] && [ -z "${{ inputs.kb_settings.index_base }}" ] && [ ! -e data/index ]; then
+            mkdir -p data
+            mv app/index data/index
+            echo "Moved the index, settings and credentials from app/index to data/index."
+          fi
+          OLD="$(ls -d app node-runtime node-*-linux-x64.tar.xz gufi-install GUFI gufi-src.tar.gz cache repo 2>/dev/null | tr '\n' ' ')"
+          [ -z "$OLD" ] || echo "Kept, though this version uses none of it: $OLD"
+          echo "app: $(tr -d '\n ' < payload/app/build-info.json 2>/dev/null)"
+      - name: Office rendering runtime when soffice is absent
+        run: |
+          cd "${{ needs.setup.outputs.WORKDIR }}" || exit 1
+          RT_URI="${{ inputs.app_settings.office_runtime }}"
+          if [ -z "$RT_URI" ]; then echo "No office runtime configured."; exit 0; fi
+          if command -v soffice >/dev/null 2>&1; then echo "System soffice present; staged runtime not needed."; exit 0; fi
+          SOFFICE="$(find "$PWD/office-runtime" -name soffice -path "*/program/*" 2>/dev/null | head -1)"
+          if [ -z "$SOFFICE" ]; then
+            PW_BIN="$(command -v pw || echo pw)"
+            "$PW_BIN" buckets cp "$RT_URI" office-runtime.tar.gz || { echo "office runtime pull failed; office rendering stays unavailable."; exit 0; }
+            tar -xzf office-runtime.tar.gz && rm -f office-runtime.tar.gz
+            SOFFICE="$(find "$PWD/office-runtime" -name soffice -path "*/program/*" | head -1)"
+          fi
+          [ -n "$SOFFICE" ] || { echo "no soffice in the runtime; office rendering stays unavailable."; exit 0; }
+          printf '#!/bin/bash\nexec "%s" "$@"\n' "$SOFFICE" > soffice-wrapper.sh
+          chmod +x soffice-wrapper.sh
+          echo "Office rendering via staged runtime: $SOFFICE"
+      - name: Search by meaning model
+        run: |
+          # A link, so a new app's model is the one used.
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ]; then exit 0; fi
+          if [ "${{ inputs.app_settings.source }}" = "container" ]; then
+            echo "Container mode; the image carries the model."
+            exit 0
+          fi
+          cd "${{ needs.setup.outputs.WORKDIR }}" || exit 1
+          INDEX_BASE="${{ inputs.kb_settings.index_base }}"
+          [ -n "$INDEX_BASE" ] || INDEX_BASE="$PWD/data/index"
+          mkdir -p "$INDEX_BASE/models"
+          if [ -L "$INDEX_BASE/models/minilm-l6" ] || [ ! -e "$INDEX_BASE/models/minilm-l6" ]; then
+            ln -sfn "$PWD/payload/models/minilm-l6" "$INDEX_BASE/models/minilm-l6"
+          fi
+          echo "Search by meaning model: $(ls "$INDEX_BASE/models/minilm-l6/" | tr '\n' ' ')"
+
+  build_gufi:
+    if: ${{ inputs.resource_and_execution.scheduler != true }}
+    needs:
+      - setup
+      - pull_software
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: GUFI
+        run: |
+          # GUFI ships built in the app (payload/gufi); nothing is built here.
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ]; then exit 0; fi
+          if [ "${{ inputs.app_settings.source }}" = "container" ]; then echo "Container mode; GUFI ships inside the image."; exit 0; fi
+          cd "${{ needs.setup.outputs.WORKDIR }}" || exit 1
+          payload/gufi/bin/gufi_query --help >/dev/null 2>&1 || payload/gufi/bin/gufi_query -h >/dev/null 2>&1 || true
+          ls payload/gufi/bin/gufi_query payload/gufi/bin/gufi_dir2index
+
+  index_kb:
+    if: ${{ inputs.resource_and_execution.scheduler != true }}
+    needs:
+      - build_gufi
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: Index the knowledge base
+        run: |
+          # The server builds the index once it answers (expose_session).
+          echo "Index on launch: ${{ inputs.kb_settings.run_index }}"
+
+  run_app:
+    if: ${{ inputs.resource_and_execution.scheduler != true }}
+    needs:
+      - setup
+      - index_kb
+      - get_ports
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      # After pull, build and index, so a failed one leaves the old deployment serving.
+      - name: Stop dangling processes from a prior launch
+        run: |
+          cd "${{ needs.setup.outputs.WORKDIR }}" || exit 1
+          # Patterns have a [bracket] so that no shell holding this text matches itself.
+          cat > studio-procs.sh << 'PROCS'
+          # Which processes are a Studio's: a process id alone may since be another program's.
+          # Sourced by what starts and stops the Studio in this folder.
+
+          # When process $1 started, in the kernel's ticks.
+          began() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+
+          # Whether process $1 is still the one folder $3 recorded, which started at $2. An older
+          # record has no $2: then by its command line, and it is no newer than the record.
+          same() {
+            case "$1" in ''|0|1|*[!0-9]*) return 1 ;; esac # kill -- -1 reaches every process
+            if [ -n "$2" ]; then [ "$(began "$1")" = "$2" ]; return; fi
+            2>/dev/null tr '\0' ' ' < "/proc/$1/cmdline" | grep -Eqi 'studio-serve[.]sh|studio-[s]erver|server/dist/main[.]js|endpoints [h]ttp|apptainer|singularity' || return 1
+            [ $(( $(date +%s) - $(ps -o etimes= -p "$1") )) -le $(( $(stat -c %Y "$3/app-custom.pids") + 60 )) ]
+          }
+
+          # Ends this account's processes in folder $1 whose command line has $2, with signal $3.
+          sweep() {
+            local p dir; dir="$(cd "$1" && pwd -P)"
+            [ -d "$dir" ] || return 0 # deleted: matches no process
+            for p in $(pgrep -u "$(id -u)" -f "$2"); do
+              [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$dir" ] && kill "-${3:-TERM}" "$p" 2>/dev/null && echo "  stopped $p ($2)"
+            done
+          }
+
+          # Stops the Studio in folder $1: the watchdog first, so that it starts nothing again.
+          stop_studio() {
+            local p at
+            sweep "$1" 'bash watchdog[.]sh' KILL
+            while read -r p at; do
+              if same "$p" "$at" "$1"; then
+                kill "$p" 2>/dev/null; kill -- "-$p" 2>/dev/null
+                echo "  stopped $p"
+              elif [ -n "$p" ] && [ -d "/proc/$p" ]; then
+                echo "  left $p alone: another program has that process id now"
+              fi
+            done < <(cat "$1/app-custom.pids" 2>/dev/null)
+            sweep "$1" 'studio-serve[.]sh'
+            sweep "$1" 'app/server/dist/main[.]js|payload/app/bin/studio-[s]erver'
+            : > "$1/app-custom.pids"
+          }
+
+          # The session that the pw agent of process $1 serves.
+          session_of() { 2>/dev/null tr '\0' '\n' < "/proc/$1/cmdline" | awk 'last == "--name" { print; exit } { last = $0 }'; }
+          PROCS
+          . ./studio-procs.sh
+          NAME="$(eval echo "${{ inputs.session_settings.session_name }}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
+          [ -n "$NAME" ] || NAME="studio"
+          HERE="$(pwd -P)"
+          # The session this folder was last launched as, and its agent's, which an older launch did not note.
+          OTHER="$(cat .session 2>/dev/null)"; [ "$OTHER" != "$NAME" ] || OTHER=
+          for a in $(pgrep -u "$(id -u)" -f 'pw endpoints [h]ttp '); do
+            d="$(readlink "/proc/$a/cwd" 2>/dev/null)"; n="$(session_of "$a")"
+            [ -f "$d/app-custom.pids" ] || continue
+            if [ "$d" = "$HERE" ] && [ "${{ inputs.session_settings.unique_suffix }}" = "true" ]; then n="${n%-[0-9]*}"; fi
+            if [ "$n" = "$NAME" ]; then
+              echo "Stopping session $n, in $d:"; stop_studio "$d"
+              kill "$a" 2>/dev/null
+              [ "$d" != "$HERE" ] || OTHER=
+            elif [ "$d" = "$HERE" ]; then
+              OTHER="$n"
+            fi
+          done
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ] && [ -n "$OTHER" ]; then
+            echo "The Studio in $HERE is session $OTHER, not $NAME, so it is left alone."
+          else
+            echo "Stopping the Studio in $HERE, where there is one:"; stop_studio .
+          fi
+      - name: Generate run_app.sh
+        run: |
+          RUNDIR="${{ inputs.app_settings.rundir }}"
+          WORKDIR="${{ needs.setup.outputs.WORKDIR }}"
+          SCRIPT="${RUNDIR}/run_app.sh"
+          mkdir -p ${RUNDIR}
+
+          cat > ${SCRIPT} << 'SCRIPT_HEADER'
+          #!/bin/bash
+          export PATH="$HOME/.local/bin:$HOME/pw:$PATH"
+          hostname; date; pwd
+          SCRIPT_HEADER
+
+          echo "pushd ${WORKDIR}; . ./studio-procs.sh" >> ${SCRIPT}
+          if [ "${{ inputs.app_settings.source }}" != "container" ]; then
+            cat >> ${SCRIPT} << 'PAYLOAD_ENV'
+          P="$PWD/payload"
+          export STUDIO_NODE=off STUDIO_PROJECT_ROOT="$P/app" STUDIO_ORT_LIB="$P/app/lib/libonnxruntime.so.1" \
+            STUDIO_OCCT_WASM="$P/app/occt/occt-import-js.wasm" STUDIO_SEMANTIC_MAP_BIN="$P/app/bin/semantic-map" \
+            GUFI_BIN="$P/gufi/bin" TESSDATA_PREFIX="$P/ocr/share/tessdata"
+          export PATH="$P/ocr/bin:$PATH"
+          PAYLOAD_ENV
+            echo "export STUDIO_RESTARTABLE=1" >> ${SCRIPT}
+            # Who installs updates; releases before STUDIO_RUN_LOOP need STUDIO_HOSTED_UPDATES.
+            if [ "${{ inputs.app_settings.source }}" = "github" ]; then
+              echo "export STUDIO_HOSTED_UPDATES=1" >> ${SCRIPT}
+              printf 'export STUDIO_UPDATE_OWNERS=%q\n' "${PW_USER:-}" >> ${SCRIPT}
+            fi
+          fi
+          echo "export PORT=${{ needs.get_ports.outputs.APP_PORT }}" >> ${SCRIPT}
+          echo "export KB_ROOT=${{ needs.setup.outputs.KB_ROOT }}" >> ${SCRIPT}
+          echo "export KB_LABEL='${{ inputs.kb_settings.kb_label }}'" >> ${SCRIPT}
+          # Free text: a quoted heredoc and %q survive any quoting in it.
+          KB_MISSION_TEXT=$(cat << 'MISSION_EOF'
+          ${{ inputs.kb_settings.mission }}
+          MISSION_EOF
+          )
+          printf 'export KB_MISSION=%q\n' "$KB_MISSION_TEXT" >> ${SCRIPT}
+          if [ -x "${WORKDIR}/soffice-wrapper.sh" ]; then
+            echo "export SOFFICE_BIN=${WORKDIR}/soffice-wrapper.sh" >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.kb_settings.index_base }}" ]; then
+            echo "export INDEX_BASE='${{ inputs.kb_settings.index_base }}'" >> ${SCRIPT}
+          else
+            echo "export INDEX_BASE=${WORKDIR}/data/index" >> ${SCRIPT}
+          fi
+          echo "export STUDIO_CLUSTER_PROVIDER='${{ inputs.resource_and_execution.resource.provider }}'" >> ${SCRIPT}
+          echo "export APP_NAME='${{ inputs.app_settings.app_name }}'" >> ${SCRIPT}
+          if [ -n "${{ inputs.app_settings.banner_text }}" ]; then
+            echo "export BANNER_TEXT='${{ inputs.app_settings.banner_text }}'" >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.app_settings.banner_color }}" ]; then
+            echo "export BANNER_COLOR='${{ inputs.app_settings.banner_color }}'" >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.kb_settings.starter_dirs }}" ]; then
+            echo "export KB_STARTER_DIRS='${{ inputs.kb_settings.starter_dirs }}'" >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.kb_settings.libraries }}" ]; then
+            printf 'export STUDIO_LIBRARIES=%q\n' '${{ inputs.kb_settings.libraries }}' >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.kb_settings.sections }}" ]; then
+            printf 'export STUDIO_SECTIONS=%q\n' '${{ inputs.kb_settings.sections }}' >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.kb_settings.workflows }}" ]; then
+            printf 'export STUDIO_WORKFLOWS=%q\n' '${{ inputs.kb_settings.workflows }}' >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.app_settings.icon_path }}" ]; then
+            echo "export APP_ICON='${{ inputs.app_settings.icon_path }}'" >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.app_settings.icon_path_dark }}" ]; then
+            echo "export APP_ICON_DARK='${{ inputs.app_settings.icon_path_dark }}'" >> ${SCRIPT}
+          fi
+          PROMPTS='${{ inputs.app_settings.suggested_prompts }}'
+          if [ -n "$PROMPTS" ]; then
+            JSON="["
+            IFS=';'
+            first=1
+            for q in $PROMPTS; do
+              q=$(echo "$q" | xargs | sed 's/\\/\\\\/g; s/"/\\"/g')
+              [ -n "$q" ] || continue
+              [ "$first" = "1" ] && first=0 || JSON="$JSON,"
+              JSON="$JSON\"$q\""
+            done
+            unset IFS
+            JSON="$JSON]"
+            echo "export SUGGESTED_PROMPTS='$JSON'" >> ${SCRIPT}
+          fi
+          # The run's own PW_API_KEY is revoked when the run completes, so with no key
+          # entered it is unset and the Studio uses the host's pw CLI sign-in.
+          if [ -n "${{ inputs.model_settings.pw_api_key }}" ]; then
+            echo "export PW_API_KEY='${{ inputs.model_settings.pw_api_key }}'" >> ${SCRIPT}
+          else
+            echo "unset PW_API_KEY" >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.model_settings.gateway_url }}" ]; then
+            echo "export PW_GATEWAY_URL='${{ inputs.model_settings.gateway_url }}'" >> ${SCRIPT}
+          fi
+          POSTURE='${{ inputs.model_settings.posture }}'
+          PLATFORM_HOST='${{ inputs.model_settings.platform_host }}'
+          # A container has no pw context or binary, and the platform tools need both.
+          if [ -n "$PLATFORM_HOST" ]; then
+            echo "export PW_PLATFORM_HOST='${PLATFORM_HOST}'" >> ${SCRIPT}
+          fi
+          if [ -n "${{ inputs.app_settings.self_url }}" ]; then
+            echo "export STUDIO_SELF_URL='${{ inputs.app_settings.self_url }}'" >> ${SCRIPT}
+          fi
+          PW_BIN_HOST="$(command -v pw || true)"
+          if [ -n "$PW_BIN_HOST" ]; then
+            echo "export PW_BIN_HOST='${PW_BIN_HOST}'" >> ${SCRIPT}
+          fi
+          AUTH_REQ=""
+          if [ "$POSTURE" != "single" ] && [ -n "$PLATFORM_HOST" ]; then
+            echo "export AUTH_JWKS_URL='https://${PLATFORM_HOST}/api/platform/keys'" >> ${SCRIPT}
+            echo "export AUTH_ISSUER='pw-session-proxy'" >> ${SCRIPT}
+            # 401 without the session token, so nobody gets in around the session proxy.
+            echo "export AUTH_REQUIRED=1" >> ${SCRIPT}
+            AUTH_REQ=1
+          fi
+          if [ "$POSTURE" = "multi-shared" ]; then
+            echo "export DISABLE_PERSONAL_KEYS=1" >> ${SCRIPT}
+          fi
+          if [ "$POSTURE" = "multi-strict" ]; then
+            echo "export REQUIRE_PERSONAL_KEY=1" >> ${SCRIPT}
+          fi
+          if [ -n '${{ inputs.access_settings.admins }}' ]; then
+            printf 'export STUDIO_ADMINS=%q\n' '${{ inputs.access_settings.admins }}' >> ${SCRIPT}
+          fi
+          if [ -n '${{ inputs.access_settings.bucket_endpoints }}' ]; then
+            printf 'export STUDIO_BUCKET_ENDPOINTS=%q\n' '${{ inputs.access_settings.bucket_endpoints }}' >> ${SCRIPT}
+          fi
+          if [ "${{ inputs.access_settings.shared_chat_history }}" = "true" ]; then
+            echo "export CHAT_SHARED_HISTORY=1" >> ${SCRIPT}
+          fi
+          if [ "${{ inputs.access_settings.custom_tools }}" = "false" ]; then
+            echo "export STUDIO_CUSTOM_TOOLS=0" >> ${SCRIPT}
+          fi
+          if [ -n '${{ inputs.access_settings.oidc_client_id }}' ] && [ -n "$PLATFORM_HOST" ]; then
+            printf 'export OIDC_ISSUER=%q\n' "https://${PLATFORM_HOST}/api/oidc" >> ${SCRIPT}
+            printf 'export OIDC_CLIENT_ID=%q\n' '${{ inputs.access_settings.oidc_client_id }}' >> ${SCRIPT}
+            if [ -n '${{ inputs.access_settings.oidc_client_secret }}' ]; then
+              printf 'export OIDC_CLIENT_SECRET=%q\n' '${{ inputs.access_settings.oidc_client_secret }}' >> ${SCRIPT}
+            fi
+            SELF='${{ inputs.app_settings.self_url }}'; SELF="${SELF%/}"
+            if [ -n "$SELF" ]; then
+              printf 'export OIDC_REDIRECT_URI=%q\n' "${SELF}/api/auth/callback" >> ${SCRIPT}
+              printf 'export OIDC_POST_LOGOUT_REDIRECT_URI=%q\n' "${SELF}/" >> ${SCRIPT}
+            fi
+            echo "export OIDC_SCOPES='openid profile email groups offline_access'" >> ${SCRIPT}
+          fi
+
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ]; then
+            # The step before this one stopped the session's Studio.
+            echo 'echo "cleanup complete"' >> ${SCRIPT}
+            cat ${SCRIPT}
+            exit 0
+          fi
+
+          if [ "${{ inputs.app_settings.source }}" = "container" ]; then
+            # The image tests for 1 exactly; "true" reads as off.
+            if [ "${{ inputs.kb_settings.run_index }}" = "true" ]; then
+              echo "export INDEX_ON_START=1" >> ${SCRIPT}
+            else
+              echo "export INDEX_ON_START=0" >> ${SCRIPT}
+            fi
+            cat >> ${SCRIPT} << 'CONTAINER_LAUNCH'
+          IMG="$(cat .image 2>/dev/null)"
+          RUNTIME="$(command -v apptainer || command -v singularity)"
+          echo "Starting Studio container on port ${PORT} over ${KB_ROOT} ..."
+          [ -f app.log ] && mv -f app.log app.log.prev
+          # An icon given as a path is bound in, unless a folder bound below holds it.
+          ICON_BINDS=()
+          for f in "${APP_ICON:-}" "${APP_ICON_DARK:-}"; do
+            case "$f" in
+              ""|http://*|https://*) ;;
+              "${KB_ROOT%/}"/*|"${INDEX_BASE%/}"/*) ;;
+              /*) if [ -f "$f" ] && [ -r "$f" ]; then ICON_BINDS+=(--bind "$f:$f:ro")
+                  else echo "WARNING: brand icon $f is not a readable file on $(hostname); the Studio mark is shown instead."; fi ;;
+              *) echo "WARNING: brand icon $f is neither an absolute path nor an https address; the Studio mark is shown instead." ;;
+            esac
+          done
+          setsid nohup "$RUNTIME" run \
+            --env PORT="${PORT}" --env KB_ROOT="${KB_ROOT}" --env DATA_DIR="${INDEX_BASE}" \
+            --env INDEX_BASE="${INDEX_BASE}" --env KB_LABEL="${KB_LABEL}" \
+            --env APP_NAME="${APP_NAME}" --env INDEX_ON_START="${INDEX_ON_START}" \
+            ${STUDIO_CLUSTER_PROVIDER:+--env STUDIO_CLUSTER_PROVIDER="${STUDIO_CLUSTER_PROVIDER}"} \
+            ${KB_STARTER_DIRS:+--env KB_STARTER_DIRS="${KB_STARTER_DIRS}"} \
+            ${STUDIO_LIBRARIES:+--env STUDIO_LIBRARIES="${STUDIO_LIBRARIES}"} \
+            ${STUDIO_SECTIONS:+--env STUDIO_SECTIONS="${STUDIO_SECTIONS}"} \
+            ${STUDIO_WORKFLOWS:+--env STUDIO_WORKFLOWS="${STUDIO_WORKFLOWS}"} \
+            ${BANNER_TEXT:+--env BANNER_TEXT="${BANNER_TEXT}"} \
+            ${BANNER_COLOR:+--env BANNER_COLOR="${BANNER_COLOR}"} \
+            ${APP_ICON:+--env APP_ICON="${APP_ICON}"} \
+            ${APP_ICON_DARK:+--env APP_ICON_DARK="${APP_ICON_DARK}"} \
+            ${SUGGESTED_PROMPTS:+--env SUGGESTED_PROMPTS="${SUGGESTED_PROMPTS}"} \
+            ${PW_API_KEY:+--env PW_API_KEY="${PW_API_KEY}"} \
+            ${PW_PLATFORM_HOST:+--env PW_PLATFORM_HOST="${PW_PLATFORM_HOST}"} \
+            ${STUDIO_SELF_URL:+--env STUDIO_SELF_URL="${STUDIO_SELF_URL}"} \
+            ${PW_GATEWAY_URL:+--env PW_GATEWAY_URL="${PW_GATEWAY_URL}"} \
+            ${AUTH_JWKS_URL:+--env AUTH_JWKS_URL="${AUTH_JWKS_URL}"} \
+            ${AUTH_ISSUER:+--env AUTH_ISSUER="${AUTH_ISSUER}"} \
+            ${AUTH_REQUIRED:+--env AUTH_REQUIRED="${AUTH_REQUIRED}"} \
+            ${DISABLE_PERSONAL_KEYS:+--env DISABLE_PERSONAL_KEYS="${DISABLE_PERSONAL_KEYS}"} \
+            ${REQUIRE_PERSONAL_KEY:+--env REQUIRE_PERSONAL_KEY="${REQUIRE_PERSONAL_KEY}"} \
+            ${STUDIO_ADMINS:+--env STUDIO_ADMINS="${STUDIO_ADMINS}"} \
+            ${STUDIO_BUCKET_ENDPOINTS:+--env STUDIO_BUCKET_ENDPOINTS="${STUDIO_BUCKET_ENDPOINTS}"} \
+            ${CHAT_SHARED_HISTORY:+--env CHAT_SHARED_HISTORY="${CHAT_SHARED_HISTORY}"} \
+            ${STUDIO_CUSTOM_TOOLS:+--env STUDIO_CUSTOM_TOOLS="${STUDIO_CUSTOM_TOOLS}"} \
+            ${OIDC_ISSUER:+--env OIDC_ISSUER="${OIDC_ISSUER}"} \
+            ${OIDC_CLIENT_ID:+--env OIDC_CLIENT_ID="${OIDC_CLIENT_ID}"} \
+            ${OIDC_CLIENT_SECRET:+--env OIDC_CLIENT_SECRET="${OIDC_CLIENT_SECRET}"} \
+            ${OIDC_REDIRECT_URI:+--env OIDC_REDIRECT_URI="${OIDC_REDIRECT_URI}"} \
+            ${OIDC_POST_LOGOUT_REDIRECT_URI:+--env OIDC_POST_LOGOUT_REDIRECT_URI="${OIDC_POST_LOGOUT_REDIRECT_URI}"} \
+            ${OIDC_SCOPES:+--env OIDC_SCOPES="${OIDC_SCOPES}"} \
+            --env PW_CLI="/usr/local/bin/pw" \
+            --bind "${KB_ROOT}:${KB_ROOT}" --bind "${INDEX_BASE}:${INDEX_BASE}" \
+            ${ICON_BINDS[@]+"${ICON_BINDS[@]}"} \
+            ${PW_BIN_HOST:+--bind "${PW_BIN_HOST}:/usr/local/bin/pw"} \
+            "$IMG" > app.log 2>&1 < /dev/null &
+          CONTAINER_LAUNCH
+          else
+            # Sign-in refuses the launch's POST /api/reindex; the server takes this file instead.
+            if [ -n "$AUTH_REQ" ] && [ "${{ inputs.kb_settings.run_index }}" = "true" ]; then
+              echo 'mkdir -p "$INDEX_BASE" && : > "$INDEX_BASE/index-on-launch"' >> ${SCRIPT}
+            fi
+            cat >> ${SCRIPT} << 'APP_LAUNCH'
+          echo "Starting Studio server on port ${PORT} over ${KB_ROOT} ..."
+          [ -f app.log ] && mv -f app.log app.log.prev
+          # Exit 75 (restart) and 76 (updated) start the server again at once. After an update,
+          # three stops within two minutes put .payload.previous back (docs/DEPLOY.md).
+          cat > studio-serve.sh << 'SERVE'
+          cd "$(dirname "$0")"
+          # Tells the server this loop starts it again on a new payload.
+          export STUDIO_RUN_LOOP=$$
+          UPD="${INDEX_BASE}/updates"
+          pid= stopping=0 fails= backoff=2
+          trap 'stopping=1; [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null' TERM INT HUP
+          field() { sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" "$UPD/pending.json" 2>/dev/null | head -n 1; }
+          while [ "$stopping" = 0 ]; do
+            # An update cut off between its two moves leaves no payload here.
+            if [ ! -x payload/app/bin/studio-server ] && [ -d .payload.previous ]; then
+              rm -rf .payload.failed; [ -e payload ] && mv payload .payload.failed
+              mv .payload.previous payload && echo "$(date -Is) the previous payload is back after an update was cut off"
+              rm -f "$UPD/swap.json" "$UPD/pending.json"
+            fi
+            started=$(date +%s)
+            "$PWD/payload/app/bin/studio-server" &
+            pid=$!
+            wait "$pid"; code=$?
+            while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+            pid=
+            [ "$stopping" = 1 ] && break
+            now=$(date +%s)
+            # Up a minute clears the mark, except on 76, when it is the new version's.
+            if [ -f "$UPD/pending.json" ] && [ "$code" != 76 ] && [ $((now - started)) -gt 60 ]; then
+              rm -f "$UPD/pending.json"; fails=
+            elif [ -f "$UPD/pending.json" ] && [ "$code" != 75 ] && [ "$code" != 76 ]; then
+              recent= n=0
+              for t in $fails $now; do
+                if [ $((now - t)) -le 120 ]; then recent="$recent $t"; n=$((n + 1)); fi
+              done
+              fails="$recent"
+              if [ "$n" -ge 3 ] && [ -d .payload.previous ]; then
+                from="$(field to)" to="$(field from)"
+                chmod -R u+w .payload.failed 2>/dev/null; rm -rf .payload.failed
+                if mv payload .payload.failed && mv .payload.previous payload; then
+                  printf '{\n "from": "%s",\n "to": "%s",\n "at": "%s",\n "reason": "it stopped %s times within two minutes of starting"\n}\n' \
+                    "${from:-unknown}" "${to:-unknown}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" > "$UPD/rolled-back.json"
+                  rm -f "$UPD/pending.json"
+                  chmod -R u+w .payload.failed 2>/dev/null; rm -rf .payload.failed
+                  echo "$(date -Is) ${from:-the new version} stopped $n times within two minutes; ${to:-the previous version} is back"
+                  fails= backoff=2
+                  continue
+                fi
+              fi
+            fi
+            case "$code" in 75|76) backoff=2; continue ;; esac
+            [ $((now - started)) -gt 60 ] && backoff=2
+            echo "$(date -Is) the server stopped with status $code; starting it again in ${backoff}s"
+            sleep "$backoff" & wait $!
+            backoff=$(( backoff * 2 > 60 ? 60 : backoff * 2 ))
+          done
+          SERVE
+          setsid nohup bash "$PWD/studio-serve.sh" > app.log 2>&1 < /dev/null &
+          echo "$!" > serve.pid
+          APP_LAUNCH
+          fi
+          cat >> ${SCRIPT} << 'APP_LAUNCH'
+          echo "$! $(began $!)" >> app-custom.pids
+          echo "Server forked; logs: $(pwd)/app.log"
+          for i in $(seq 1 60); do
+            (exec 3<>/dev/tcp/127.0.0.1/${PORT}) 2>/dev/null && { exec 3>&- 3<&-; echo "app listening after ~$(( (i-1) * 2 ))s"; break; }
+            sleep 2
+          done
+          # From the watchdog: an ended run's credential cannot register an endpoint again.
+          if [ -n "${STUDIO_APP_ONLY:-}" ]; then
+            echo "Server restarted; the endpoint agent and watchdog keep running."
+            exit 0
+          fi
+          if [ "${{ inputs.session_settings.session_method }}" = "web" ]; then
+            PREFIX="$(eval echo "${{ inputs.session_settings.session_name }}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
+            [ -n "$PREFIX" ] || PREFIX="studio"
+            if [ "${{ inputs.session_settings.unique_suffix }}" = "true" ]; then
+              EP_NAME="${PREFIX}-${PORT}"
+            else
+              EP_NAME="${PREFIX}"
+            fi
+            PW_BIN="$(command -v pw || echo pw)"
+            echo "Forking web endpoint ${EP_NAME} -> localhost:${PORT}; log: $(pwd)/endpoint.log"
+            # No --keep: a session outliving its server would hide that it is down.
+            setsid nohup "$PW_BIN" endpoints http -o text --name "$EP_NAME" --subdomain "$EP_NAME" "$PORT" > endpoint.log 2>&1 < /dev/null &
+            echo "$! $(began $!)" >> app-custom.pids
+            echo "$!" > agent.pid
+            echo "$PREFIX" > .session
+            # The watchdog restarts a server that stops answering; with the agent gone, it re-runs
+            # this script. By pid: matching the agent's command line is unreliable.
+            RUN_SCRIPT="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+            cat > watchdog.sh << WATCHDOG
+          cd "\$(dirname "\$0")"; . ./studio-procs.sh
+          while sleep 120; do
+            app=1; agent=1
+            # A second look: the run loop restarts the server after an update.
+            curl -sf -m 8 "localhost:${PORT}/healthz" > /dev/null || { sleep 30; curl -sf -m 8 "localhost:${PORT}/healthz" > /dev/null || app=0; }
+            kill -0 "\$(cat agent.pid 2>/dev/null)" 2>/dev/null || agent=0
+            [ "\$app\$agent" = 11 ] && continue
+            sweep . 'studio-serve[.]sh'
+            sweep . 'app/server/dist/main[.]js|payload/app/bin/studio-[s]erver'
+            sleep 3
+            if [ "\$agent" = 1 ]; then
+              echo "\$(date -Is) server unhealthy; restarting the server only" >> watchdog.log
+              STUDIO_APP_ONLY=1 bash "${RUN_SCRIPT}" >> watchdog.log 2>&1
+            else
+              echo "\$(date -Is) endpoint agent gone; restarting stack" >> watchdog.log
+              bash "${RUN_SCRIPT}" >> watchdog.log 2>&1
+            fi
+            sleep 60
+          done
+          WATCHDOG
+            sweep . 'bash watchdog[.]sh'
+            setsid nohup bash watchdog.sh > /dev/null 2>&1 < /dev/null &
+            echo "$!" > watchdog.pid
+            echo "Watchdog forked; log: $(pwd)/watchdog.log"
+          fi
+          echo "Done running main workflow script."
+          APP_LAUNCH
+          cat ${SCRIPT}
+      - name: Launch app on the login node
+        run: |
+          bash ${{ inputs.app_settings.rundir }}/run_app.sh 2>&1 | tee ${{ inputs.app_settings.rundir }}/run_app.out
+  expose_session:
+    if: ${{ inputs.resource_and_execution.scheduler != true }}
+    needs:
+      - setup
+      - run_app
+      - get_ports
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: Verify and surface the session
+        run: |
+          cd "${{ needs.setup.outputs.WORKDIR }}" || exit 1
+          METHOD="${{ inputs.session_settings.session_method }}"
+          PORT=${{ needs.get_ports.outputs.APP_PORT }}
+          if [ "$METHOD" = "cleanup" ]; then
+            echo "Cleanup run complete; no session created."
+            exit 0
+          fi
+          up=0
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://localhost:${PORT}/healthz" || echo 000)
+            if [ "$code" != "000" ]; then
+              echo "App responding (HTTP ${code}) after ~$(( (i-1) * 5 ))s."
+              up=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$METHOD" = "e2e" ]; then
+            body=$(curl -s --max-time 10 "http://localhost:${PORT}/healthz" || echo '')
+            echo "healthz: $body"
+            echo "Tearing down forked processes..."
+            . ./studio-procs.sh; stop_studio .
+            if [ "$up" = "1" ] && echo "$body" | grep -q '"ok":true'; then
+              echo "E2E PASS: bundle unpacked, server answered healthz, torn down cleanly."
+            else
+              echo "E2E FAIL: server never answered healthz (see app.log in the workdir)."
+              exit 1
+            fi
+            exit 0
+          fi
+          [ "$up" = "1" ] || echo "WARNING: app never responded; check app.log. Continuing."
+          if [ "$up" = "1" ] && [ "${{ inputs.kb_settings.run_index }}" = "true" ] && [ "${{ inputs.app_settings.source }}" != "container" ] \
+            && [ "${{ inputs.model_settings.posture }}" != "single" ] && [ -n "${{ inputs.model_settings.platform_host }}" ]; then
+            # Sign-in is required, so run_app.sh left index-on-launch instead.
+            echo "The Studio started a full index as it came up; it serves while it builds."
+          elif [ "$up" = "1" ] && [ "${{ inputs.kb_settings.run_index }}" = "true" ] && [ "${{ inputs.app_settings.source }}" != "container" ]; then
+            if curl -fsS -m 30 -X POST -H 'content-type: application/json' -d '{}' "http://localhost:${PORT}/api/reindex" > /dev/null; then
+              echo "Started a full index; the Studio serves while it builds."
+            else
+              echo "WARNING: the index on launch did not start; Settings, Indexing starts one."
+            fi
+          fi
+          echo "Web endpoint was forked in run_app.sh; URL from endpoint.log:"
+          for i in $(seq 1 12); do
+            [ -s endpoint.log ] && break
+            sleep 5
+          done
+          head -30 endpoint.log 2>/dev/null || echo "(endpoint.log not found)"
+
+  stage_compute:
+    if: ${{ inputs.resource_and_execution.scheduler == true }}
+    needs:
+      - setup
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: Stage directories, images, and starter corpus
+        run: |
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ]; then
+            echo "Cleanup run; nothing to stage."
+            exit 0
+          fi
+          if [ "${{ inputs.app_settings.source }}" != "container" ]; then
+            echo "ERROR: scheduler placement runs the container source only; set App Source to Container."
+            exit 1
+          fi
+          WORKDIR="${{ needs.setup.outputs.WORKDIR }}"
+          RUNDIR="$WORKDIR/compute-run"
+          KB="${{ needs.setup.outputs.KB_ROOT }}"
+          IDX="$(eval echo '${{ inputs.kb_settings.index_base }}')"
+          [ -n "$IDX" ] || IDX="$WORKDIR/studio-index"
+          mkdir -p "$RUNDIR" "$KB" "$IDX" "$WORKDIR/containers"
+          PW_BIN="$(command -v pw || echo ~/pw/pw)"
+          BUNDLES="${{ inputs.kb_settings.starter_bundle }}"
+          if [ -n "$BUNDLES" ] && [ -z "$(ls -A "$KB" 2>/dev/null)" ]; then
+            SRC=""; USED=""
+            OLDIFS="$IFS"; IFS=';,'
+            for BUNDLE in $BUNDLES; do
+              IFS="$OLDIFS"
+              BUNDLE="$(echo "$BUNDLE" | xargs)"
+              [ -n "$BUNDLE" ] || continue
+              case "$BUNDLE" in
+                pw://*|s3://*|gs://*|az://*)
+                  if "$PW_BIN" buckets cp "$BUNDLE" "$RUNDIR/starter-kb.tar.gz" > bundle-cp.log 2>&1; then
+                    SRC="$RUNDIR/starter-kb.tar.gz"; USED="$BUNDLE"; break
+                  fi
+                  tr '\r' '\n' < bundle-cp.log | tail -3 ;;
+                *)
+                  if [ -r "$BUNDLE" ]; then SRC="$BUNDLE"; USED="$BUNDLE"; break; fi
+                  echo "Not readable here, trying the next source: $BUNDLE" ;;
+              esac
+              IFS=';,'
+            done
+            IFS="$OLDIFS"
+            if [ -n "$SRC" ] && tar -xzf "$SRC" -C "$KB"; then
+              echo "Seeded the knowledge base from $USED"
+            else
+              echo "No starter bundle could be read; continuing with an empty knowledge base."
+            fi
+            rm -f "$RUNDIR/starter-kb.tar.gz"
+          fi
+          # Any of several sources, the first that works; a cached bucket copy is kept unless
+          # refreshed. Lowercased: a CLI launch may send "True".
+          REFRESH="$(printf '%s' "${{ inputs.app_settings.refresh_software }}" | tr '[:upper:]' '[:lower:]')"
+          resolve() { # $1 = configured sources, $2 = cache path; prints the usable path
+            SRCS="$1"; DST="$2"
+            [ -n "$SRCS" ] || SRCS="$DST"
+            OLDIFS="$IFS"; IFS=';,'
+            for SRC in $SRCS; do
+              IFS="$OLDIFS"
+              SRC="$(echo "$SRC" | xargs)"
+              [ -n "$SRC" ] || continue
+              case "$SRC" in
+                pw://*|s3://*|gs://*|az://*)
+                  if [ -f "$DST" ] && [ "$REFRESH" != "true" ]; then echo "$DST"; return 0; fi
+                  [ "$REFRESH" = "true" ] && [ -f "$DST" ] && \
+                    { echo "Refresh requested; discarding the cached $DST" >&2; rm -f "$DST"; }
+                  echo "Staging $SRC -> $DST" >&2
+                  if "$PW_BIN" buckets cp "$SRC" "$DST" > image-cp.log 2>&1; then
+                    echo "$DST"; return 0
+                  fi
+                  tr '\r' '\n' < image-cp.log | tail -3 >&2 ;;
+                *)
+                  if [ -r "$SRC" ]; then echo "$SRC"; return 0; fi
+                  echo "Not readable here, trying the next source: $SRC" >&2 ;;
+              esac
+              IFS=';,'
+            done
+            IFS="$OLDIFS"
+            return 1
+          }
+          cd "$RUNDIR"
+          # resolve runs in a subshell, so a failure shows only as an empty result.
+          SSIF="$(resolve "${{ inputs.app_settings.image_path }}" "$WORKDIR/containers/studio.sif")"
+          [ -n "$SSIF" ] || { echo "ERROR: Studio image unavailable: ${{ inputs.app_settings.image_path }}"; exit 1; }
+          VSIF="$WORKDIR/containers/vllm.sif"
+          if [ "${{ inputs.model_settings.serve }}" = "true" ]; then
+            VSIF="$(resolve "${{ inputs.model_settings.vllm_image }}" "$WORKDIR/containers/vllm.sif")"
+            [ -n "$VSIF" ] || { echo "ERROR: vLLM image unavailable: ${{ inputs.model_settings.vllm_image }}"; exit 1; }
+          fi
+          printf 'SSIF=%s\nVSIF=%s\n' "$SSIF" "$VSIF" > "$RUNDIR/images.env"
+          cat "$RUNDIR/images.env"
+
+      - name: Fetch the model if missing
+        run: |
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ]; then exit 0; fi
+          if [ "${{ inputs.model_settings.serve }}" != "true" ]; then echo "Not serving a model."; exit 0; fi
+          WORKDIR="${{ needs.setup.outputs.WORKDIR }}"
+          MODEL_DIR="$(eval echo '${{ inputs.model_settings.model_dir }}')"
+          [ -n "$MODEL_DIR" ] || MODEL_DIR="$WORKDIR/models/$(basename '${{ inputs.model_settings.hf_model_id }}')"
+          if [ -f "$MODEL_DIR/config.json" ]; then echo "Model present at $MODEL_DIR; reusing."; exit 0; fi
+          if [ -z "${{ inputs.model_settings.hf_model_id }}" ]; then echo "ERROR: no model directory and no model id to download."; exit 1; fi
+          # Not in the container: some login nodes refuse one.
+          python3 -m pip install --user -q "huggingface_hub[cli]"
+          HF_TOKEN='${{ inputs.model_settings.hf_token }}' ~/.local/bin/hf download '${{ inputs.model_settings.hf_model_id }}' --local-dir "$MODEL_DIR"
+          ls "$MODEL_DIR" | head -5
+
+  submit_compute:
+    if: ${{ inputs.resource_and_execution.scheduler == true }}
+    needs:
+      - setup
+      - stage_compute
+    ssh:
+      remoteHost: ${{ inputs.resource_and_execution.resource.ip }}
+    steps:
+      - name: Write the job script
+        run: |
+          if [ "${{ inputs.session_settings.session_method }}" = "cleanup" ]; then exit 0; fi
+          WORKDIR="${{ needs.setup.outputs.WORKDIR }}"
+          RUNDIR="$WORKDIR/compute-run"
+          cd "$RUNDIR"
+          KB="${{ needs.setup.outputs.KB_ROOT }}"
+          IDX="$(eval echo '${{ inputs.kb_settings.index_base }}')"
+          [ -n "$IDX" ] || IDX="$WORKDIR/studio-index"
+          SSIF="$WORKDIR/containers/studio.sif"; VSIF="$WORKDIR/containers/vllm.sif"
+          [ -f "$RUNDIR/images.env" ] && . "$RUNDIR/images.env"
+          MODEL_DIR="$(eval echo '${{ inputs.model_settings.model_dir }}')"
+          [ -n "$MODEL_DIR" ] || MODEL_DIR="$WORKDIR/models/$(basename '${{ inputs.model_settings.hf_model_id }}')"
+          PW_BIN="$(command -v pw || echo ~/pw/pw)"
+          SESSION="$(eval echo "${{ inputs.session_settings.session_name }}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
+          [ -n "$SESSION" ] || SESSION="studio"
+          MODEL_EP="$(eval echo "${{ inputs.model_settings.model_endpoint_name }}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
+          [ -n "$MODEL_EP" ] || MODEL_EP="${SESSION}-model"
+          ICON="$(eval echo '${{ inputs.app_settings.icon_path }}')"
+          ICON_DARK="$(eval echo '${{ inputs.app_settings.icon_path_dark }}')"
+          MISSION=$(cat << 'FIELD_EOF'
+          ${{ inputs.kb_settings.mission }}
+          FIELD_EOF
+          )
+          APP_NAME=$(cat << 'FIELD_EOF'
+          ${{ inputs.app_settings.app_name }}
+          FIELD_EOF
+          )
+          KB_LABEL=$(cat << 'FIELD_EOF'
+          ${{ inputs.kb_settings.kb_label }}
+          FIELD_EOF
+          )
+          PROMPTS=$(cat << 'FIELD_EOF'
+          ${{ inputs.app_settings.suggested_prompts }}
+          FIELD_EOF
+          )
+          BANNER_TEXT=$(cat << 'FIELD_EOF'
+          ${{ inputs.app_settings.banner_text }}
+          FIELD_EOF
+          )
+          VLLM_ARGS=$(cat << 'FIELD_EOF'
+          ${{ inputs.model_settings.vllm_args }}
+          FIELD_EOF
+          )
+          PROMPTS_JSON=$(P="$PROMPTS" python3 -c "import json,os; print(json.dumps([q.strip() for q in os.environ['P'].split(';') if q.strip()]))")
+          JWKS=""
+          if [ "${{ inputs.model_settings.posture }}" != "single" ] && [ -n "${{ inputs.model_settings.platform_host }}" ]; then
+            JWKS="https://${{ inputs.model_settings.platform_host }}/api/platform/keys"
+          fi
+          DISABLE_KEYS=""; [ "${{ inputs.model_settings.posture }}" = "multi-shared" ] && DISABLE_KEYS=1
+          REQUIRE_KEY=""; [ "${{ inputs.model_settings.posture }}" = "multi-strict" ] && REQUIRE_KEY=1
+          SHARED_HISTORY=""; [ "${{ inputs.access_settings.shared_chat_history }}" = "true" ] && SHARED_HISTORY=1
+          CUSTOM_TOOLS=""; [ "${{ inputs.access_settings.custom_tools }}" = "false" ] && CUSTOM_TOOLS=0
+          SELF_URL='${{ inputs.app_settings.self_url }}'; SELF_URL="${SELF_URL%/}"
+          OIDC_ID='${{ inputs.access_settings.oidc_client_id }}'; OIDC_SECRET='${{ inputs.access_settings.oidc_client_secret }}'
+          OIDC_ISS=""; [ -n "$OIDC_ID" ] && [ -n "${{ inputs.model_settings.platform_host }}" ] && OIDC_ISS="https://${{ inputs.model_settings.platform_host }}/api/oidc"
+          [ -n "$OIDC_ISS" ] || { OIDC_ID=""; OIDC_SECRET=""; }
+          # The image tests for 1 exactly; "true" reads as off.
+          INDEX_ON_START=0; [ "${{ inputs.kb_settings.run_index }}" = "true" ] && INDEX_ON_START=1
+
+          # Every launch value, %q-quoted, so none is generated into the job script.
+          {
+            printf 'RUNDIR=%q\n'         "$RUNDIR"
+            printf 'KB=%q\n'             "$KB"
+            printf 'IDX=%q\n'            "$IDX"
+            printf 'SSIF=%q\n'           "$SSIF"
+            printf 'VSIF=%q\n'           "$VSIF"
+            printf 'MODEL_DIR=%q\n'      "$MODEL_DIR"
+            printf 'PW_BIN=%q\n'         "$PW_BIN"
+            printf 'SESSION=%q\n'        "$SESSION"
+            printf 'MODEL_EP=%q\n'       "$MODEL_EP"
+            printf 'SERVE=%q\n'          '${{ inputs.model_settings.serve }}'
+            printf 'GPU_IDS=%q\n'        '${{ inputs.model_settings.gpu_ids }}'
+            printf 'SERVED_NAME=%q\n'    '${{ inputs.model_settings.served_name }}'
+            printf 'VLLM_ARGS=%q\n'      "$VLLM_ARGS"
+            printf 'REGISTER_OPENAI=%q\n' '${{ inputs.model_settings.register_openai }}'
+            printf 'GATEWAY_URL=%q\n'    '${{ inputs.model_settings.gateway_url }}'
+            printf 'GATEWAY_KEY=%q\n'    '${{ inputs.model_settings.pw_api_key }}'
+            printf 'PLATFORM_HOST=%q\n' '${{ inputs.model_settings.platform_host }}'
+            printf 'APP_NAME=%q\n'       "$APP_NAME"
+            printf 'KB_LABEL=%q\n'       "$KB_LABEL"
+            printf 'STARTER_DIRS=%q\n'   '${{ inputs.kb_settings.starter_dirs }}'
+            printf 'BANNER_TEXT=%q\n'    "$BANNER_TEXT"
+            printf 'BANNER_COLOR=%q\n'   '${{ inputs.app_settings.banner_color }}'
+            printf 'ICON=%q\n'           "$ICON"
+            printf 'ICON_DARK=%q\n'      "$ICON_DARK"
+            printf 'MISSION=%q\n'        "$MISSION"
+            printf 'PROMPTS_JSON=%q\n'   "$PROMPTS_JSON"
+            printf 'JWKS=%q\n'           "$JWKS"
+            printf 'DISABLE_KEYS=%q\n'   "$DISABLE_KEYS"
+            printf 'REQUIRE_KEY=%q\n'    "$REQUIRE_KEY"
+            printf 'ADMINS=%q\n'         '${{ inputs.access_settings.admins }}'
+            printf 'BUCKET_ENDPOINTS=%q\n' '${{ inputs.access_settings.bucket_endpoints }}'
+            printf 'SHARED_HISTORY=%q\n' "$SHARED_HISTORY"
+            printf 'CUSTOM_TOOLS=%q\n'   "$CUSTOM_TOOLS"
+            printf 'SELF_URL=%q\n'       "$SELF_URL"
+            printf 'OIDC_ISS=%q\n'       "$OIDC_ISS"
+            printf 'OIDC_ID=%q\n'        "$OIDC_ID"
+            printf 'OIDC_SECRET=%q\n'    "$OIDC_SECRET"
+            printf 'INDEX_ON_START=%q\n' "$INDEX_ON_START"
+          } > job.env
+          sed -E 's/^(GATEWAY_KEY|OIDC_SECRET)=.+/\1=(set)/' job.env
+
+          # The scheduler copies the script elsewhere, so it is given job.env's path.
+          printf '#!/bin/bash\nJOB_ENV=%q\n' "$RUNDIR/job.env" > job.sh
+          cat >> job.sh << 'JOB'
+          set -u
+          . "$JOB_ENV"
+          cd "$RUNDIR"
+
+          # The previous job's logs must not satisfy this launch's watchers.
+          : > endpoint.log; : > model-endpoint.log; : > vllm.out; : > studio.out
+          # Nor its process id be taken for this job's.
+          rm -f model-endpoint.pid
+
+          RUNTIME="$(command -v apptainer || command -v singularity)"
+          cleanup() {
+            [ "$SERVE" = "true" ] && "$RUNTIME" instance stop "studio-vllm-$SESSION" 2>/dev/null
+            [ -f model-endpoint.pid ] && kill "$(cat model-endpoint.pid)" 2>/dev/null
+            # At the walltime the agents are killed before they delete their sessions.
+            [ -n "$MODEL_EP" ] && "$PW_BIN" endpoints delete "$MODEL_EP" > /dev/null 2>&1
+            [ -n "$SESSION" ] && "$PW_BIN" endpoints delete "$SESSION" > /dev/null 2>&1
+            return 0
+          }
+          # EXIT alone does not fire on a signal, which is how a walltime ends a job.
+          trap cleanup EXIT INT TERM
+
+          pickport() { python3 -c 'import socket; s=socket.socket(); s.bind(("",0)); print(s.getsockname()[1]); s.close()'; }
+
+          if [ "$SERVE" = "true" ]; then
+            VPORT=$(pickport)
+            "$RUNTIME" instance start --nv --cleanenv --writable-tmpfs \
+              --bind "$MODEL_DIR:/model" --bind "$PWD:/rundir" \
+              "$VSIF" "studio-vllm-$SESSION"
+            "$RUNTIME" exec "instance://studio-vllm-$SESSION" bash -c "
+              export CUDA_VISIBLE_DEVICES='$GPU_IDS'
+              nohup python3 -m vllm.entrypoints.openai.api_server \
+                --model /model --served-model-name '$SERVED_NAME' \
+                --host 0.0.0.0 --port $VPORT $VLLM_ARGS \
+                > /rundir/vllm.out 2>&1 &
+            "
+            for i in $(seq 1 240); do
+              curl -s -m 5 "localhost:$VPORT/v1/models" | grep -q '"id"' && { echo "vLLM up after ~$((i*5))s"; break; }
+              pgrep -f "openai.api_server.*--port $VPORT" > /dev/null || { echo "vLLM exited:"; tail -30 vllm.out; exit 1; }
+              sleep 5
+            done
+            curl -s -m 5 "localhost:$VPORT/v1/models" | grep -q '"id"' || { echo "vLLM never came up:"; tail -30 vllm.out; exit 1; }
+            # A second target, not the gateway, so the platform's models stay in the list.
+            SIDECAR_URL="http://localhost:$VPORT/v1"
+              # No --keep: a model session outliving its job points at nothing.
+            if [ "$REGISTER_OPENAI" = "true" ]; then
+              setsid nohup "$PW_BIN" endpoints http --openai -o text \
+                --name "$MODEL_EP" "$VPORT" > model-endpoint.log 2>&1 < /dev/null &
+              echo $! > model-endpoint.pid
+            fi
+          fi
+
+
+          # The agent joins its command into one string, which breaks values with spaces, so
+          # it runs one script that reads job.env. Deleting the session ends the job.
+          printf 'RUNTIME=%q\nGATEWAY_URL=%q\nGATEWAY_KEY=%q\nSIDECAR_URL=%q\n' \
+            "$RUNTIME" "$GATEWAY_URL" "$GATEWAY_KEY" "${SIDECAR_URL:-}" >> "$JOB_ENV"
+          printf '#!/bin/bash\nJOB_ENV=%q\n' "$JOB_ENV" > launch-studio.sh
+          cat >> launch-studio.sh << 'LAUNCH'
+          . "$JOB_ENV"
+          # A crash restarts the Studio: ending here would end the job and its model.
+          ICON_BINDS=()
+          for f in "$ICON" "$ICON_DARK"; do
+            case "$f" in
+              ""|http://*|https://*) ;;
+              "${KB%/}"/*|"${IDX%/}"/*) ;;
+              /*) if [ -f "$f" ] && [ -r "$f" ]; then ICON_BINDS+=(--bind "$f:$f:ro")
+                  else echo "WARNING: brand icon $f is not a readable file on $(hostname); the Studio mark is shown instead."; fi ;;
+              *) echo "WARNING: brand icon $f is neither an absolute path nor an https address; the Studio mark is shown instead." ;;
+            esac
+          done
+          tries=0
+          while :; do
+            "$RUNTIME" run --cleanenv \
+            --env PORT="$PORT" --env KB_ROOT="$KB" --env DATA_DIR="$IDX" \
+            --env INDEX_BASE="$IDX" --env KB_LABEL="$KB_LABEL" \
+            --env APP_NAME="$APP_NAME" --env INDEX_ON_START="$INDEX_ON_START" \
+            --env KB_MISSION="$MISSION" --env KB_STARTER_DIRS="$STARTER_DIRS" \
+            --env SUGGESTED_PROMPTS="$PROMPTS_JSON" \
+            --env APP_ICON="$ICON" --env APP_ICON_DARK="$ICON_DARK" \
+            ${GATEWAY_URL:+--env PW_GATEWAY_URL="$GATEWAY_URL"} \
+            ${GATEWAY_KEY:+--env PW_API_KEY="$GATEWAY_KEY"} \
+            ${PLATFORM_HOST:+--env PW_PLATFORM_HOST="$PLATFORM_HOST"} \
+            ${BANNER_TEXT:+--env BANNER_TEXT="$BANNER_TEXT"} \
+            ${BANNER_COLOR:+--env BANNER_COLOR="$BANNER_COLOR"} \
+            ${JWKS:+--env AUTH_JWKS_URL="$JWKS"} \
+            ${JWKS:+--env AUTH_ISSUER="pw-session-proxy"} \
+            ${JWKS:+--env AUTH_REQUIRED=1} \
+            ${DISABLE_KEYS:+--env DISABLE_PERSONAL_KEYS="$DISABLE_KEYS"} \
+            ${REQUIRE_KEY:+--env REQUIRE_PERSONAL_KEY="$REQUIRE_KEY"} \
+            ${ADMINS:+--env STUDIO_ADMINS="$ADMINS"} \
+            ${BUCKET_ENDPOINTS:+--env STUDIO_BUCKET_ENDPOINTS="$BUCKET_ENDPOINTS"} \
+            ${SHARED_HISTORY:+--env CHAT_SHARED_HISTORY="$SHARED_HISTORY"} \
+            ${CUSTOM_TOOLS:+--env STUDIO_CUSTOM_TOOLS="$CUSTOM_TOOLS"} \
+            ${SELF_URL:+--env STUDIO_SELF_URL="$SELF_URL"} \
+            ${OIDC_ISS:+--env OIDC_ISSUER="$OIDC_ISS"} \
+            ${OIDC_ID:+--env OIDC_CLIENT_ID="$OIDC_ID"} \
+            ${OIDC_SECRET:+--env OIDC_CLIENT_SECRET="$OIDC_SECRET"} \
+            ${OIDC_ISS:+${SELF_URL:+--env OIDC_REDIRECT_URI="$SELF_URL/api/auth/callback"}} \
+            ${OIDC_ISS:+${SELF_URL:+--env OIDC_POST_LOGOUT_REDIRECT_URI="$SELF_URL/"}} \
+            ${OIDC_ISS:+--env OIDC_SCOPES="openid profile email groups offline_access"} \
+            ${SIDECAR_URL:+--env SIDECAR_MODEL_URL="$SIDECAR_URL"} \
+            ${SIDECAR_URL:+--env SIDECAR_ENDPOINT="$MODEL_EP"} \
+            --env PW_CLI="/usr/local/bin/pw" --env HOME="$HOME" \
+            --bind "$PW_BIN:/usr/local/bin/pw" \
+            --bind "$KB:$KB" --bind "$IDX:$IDX" \
+            ${ICON_BINDS[@]+"${ICON_BINDS[@]}"} \
+            "$SSIF" && break
+            rc=$?
+            tries=$((tries + 1))
+            if [ "$tries" -ge 5 ]; then
+              echo "Studio exited $rc five times; not restarting again."
+              exit "$rc"
+            fi
+            echo "Studio exited $rc; restarting (attempt $tries of 5)."
+            sleep 5
+          done
+          LAUNCH
+          chmod +x launch-studio.sh
+          "$PW_BIN" endpoints run --name "$SESSION" --subdomain "$SESSION" -- \
+            bash "$RUNDIR/launch-studio.sh" 2>&1 | tee studio.out
+
+          echo "Studio endpoint closed; ending the job."
+          JOB
+          chmod +x job.sh
+          bash -n job.sh && echo "job script syntax ok"
+
+      - name: Submit in the resource's scheduler dialect and watch
+        run: |
+          WORKDIR="${{ needs.setup.outputs.WORKDIR }}"
+          RUNDIR="$WORKDIR/compute-run"
+          mkdir -p "$RUNDIR"; cd "$RUNDIR"
+          METHOD="${{ inputs.session_settings.session_method }}"
+          STYPE="${{ inputs.resource_and_execution.resource.schedulerType }}"
+          SESSION="$(eval echo "${{ inputs.session_settings.session_name }}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
+          [ -n "$SESSION" ] || SESSION="studio"
+          JOB_NAME="studio-$SESSION"
+          echo "scheduler dialect: ${STYPE:-none}"
+
+          cancel_by_name() {
+            if [ "$STYPE" = "slurm" ]; then
+              scancel --name "$JOB_NAME" 2>/dev/null || true
+            elif [ "$STYPE" = "pbs" ]; then
+              # PBS caps job names, so a longer one may be another session's: then by where its output goes.
+              for id in $(qselect -u "$(id -un)" -N "$(echo "$JOB_NAME" | cut -c1-15)" 2>/dev/null); do
+                if [ "${#JOB_NAME}" -gt 15 ] && ! qstat -f "$id" 2>/dev/null | tr -d ' \t\n' | grep -qF "$RUNDIR/job-"; then continue; fi
+                qdel "$id" 2>/dev/null || true
+              done
+            fi
+          }
+          if [ "$METHOD" = "cleanup" ]; then
+            echo "Cleanup run: cancelling any $JOB_NAME job."
+            cancel_by_name
+            exit 0
+          fi
+
+          # One stack per session name: end any previous job before submitting.
+          cancel_by_name
+          # A fresh file, so the watcher does not read a prior job's output.
+          OUT="$RUNDIR/job-$(date +%s).out"
+          ln -sf "$OUT" "$RUNDIR/job.out"
+          # A CLI launch may leave fields empty, since the defaults live in the form.
+          if [ "$STYPE" = "slurm" ]; then
+            WALLTIME='${{ inputs.slurm.walltime }}'; [ -n "$WALLTIME" ] || WALLTIME='02:00:00'
+            {
+              echo "#SBATCH --job-name=$JOB_NAME"
+              echo "#SBATCH --nodes=1"
+              echo "#SBATCH --time=$WALLTIME"
+              # SIGTERM a minute before the walltime, so the trap deletes the endpoint sessions.
+              echo "#SBATCH --signal=B:TERM@60"
+              echo "#SBATCH --output=$OUT"
+              [ -n "${{ inputs.slurm.partition }}" ] && echo "#SBATCH --partition=${{ inputs.slurm.partition }}"
+              [ -n "${{ inputs.slurm.account }}" ] && echo "#SBATCH --account=${{ inputs.slurm.account }}"
+              [ -n "${{ inputs.slurm.qos }}" ] && echo "#SBATCH --qos=${{ inputs.slurm.qos }}"
+              DIRECTIVES='${{ inputs.slurm.scheduler_directives }}'
+              IFS=';'
+              for d in $DIRECTIVES; do d=$(echo "$d" | xargs); [ -n "$d" ] && echo "#SBATCH $d"; done
+              unset IFS
+              true
+            } > headers.sh
+          elif [ "$STYPE" = "pbs" ]; then
+            WALLTIME='${{ inputs.pbs.walltime }}'; [ -n "$WALLTIME" ] || WALLTIME='02:00:00'
+            {
+              echo "#PBS -N $(echo "$JOB_NAME" | cut -c1-15)"
+              echo "#PBS -o $OUT"
+              echo "#PBS -j oe"
+              echo "#PBS -l walltime=$WALLTIME"
+              [ -n "${{ inputs.pbs.account }}" ] && echo "#PBS -A ${{ inputs.pbs.account }}"
+              [ -n "${{ inputs.pbs.queue }}" ] && echo "#PBS -q ${{ inputs.pbs.queue }}"
+              DIRECTIVES='${{ inputs.pbs.scheduler_directives }}'
+              IFS=';'
+              for d in $DIRECTIVES; do d=$(echo "$d" | xargs); [ -n "$d" ] && echo "#PBS $d"; done
+              unset IFS
+              true
+            } > headers.sh
+          else
+            echo "ERROR: the resource reports no scheduler; turn off scheduler placement or pick a cluster with one."
+            exit 1
+          fi
+          { head -1 job.sh; cat headers.sh; tail -n +2 job.sh; } > job-submit.sh
+          chmod +x job-submit.sh
+          sed -n '1,20p' job-submit.sh
+
+          if [ "$STYPE" = "slurm" ]; then
+            JOBID=$(sbatch job-submit.sh | grep -oE '[0-9]+$') || { echo "ERROR: submission failed"; exit 1; }
+            job_state() { squeue -j "$JOBID" -h -o %T 2>/dev/null || true; }
+            is_running() { [ "$1" = "RUNNING" ]; }
+          else
+            QSUB_OUT=$(qsub job-submit.sh 2>&1) || { echo "ERROR: submission failed: $QSUB_OUT"; exit 1; }
+            JOBID=$(echo "$QSUB_OUT" | head -1)
+            job_state() { qstat -f "$JOBID" 2>/dev/null | grep job_state | cut -d'=' -f2 | tr -d ' '; }
+            is_running() { [ "$1" = "R" ]; }
+          fi
+          echo "Submitted job $JOBID"
+          for i in $(seq 1 240); do
+            ST=$(job_state)
+            [ -z "$ST" ] && { echo "Job left the queue; output:"; tail -40 job.out 2>/dev/null; exit 1; }
+            is_running "$ST" && break
+            sleep 15
+          done
+          echo "Job running; waiting for the session URL..."
+          URL=""
+          for i in $(seq 1 240); do
+            URL=$(grep -oE "https://[^ ]+" endpoint.log 2>/dev/null | head -1 || true)
+            [ -n "$URL" ] && { echo "Studio session: $URL"; break; }
+            ST=$(job_state)
+            [ -z "$ST" ] && { echo "Job ended before the session came up; output:"; tail -40 job.out 2>/dev/null; exit 1; }
+            sleep 10
+          done
+          if [ "$METHOD" = "e2e" ]; then
+            if [ -n "$URL" ]; then
+              echo "E2E PASS: job ran, stack came up, session registered; cancelling the job."
+              if [ "$STYPE" = "slurm" ]; then scancel "$JOBID"; else qdel "$JOBID"; fi
+            else
+              echo "E2E FAIL: session never came up; cancelling the job."
+              if [ "$STYPE" = "slurm" ]; then scancel "$JOBID"; else qdel "$JOBID"; fi
+              exit 1
+            fi
+            exit 0
+          fi
+          tail -5 job.out 2>/dev/null || true

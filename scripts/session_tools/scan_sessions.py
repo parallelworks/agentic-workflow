@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scan_sessions.py — list pw code sessions: model, prompts, tool counts, Task calls.
+"""scan_sessions.py — list piko sessions: model, prompts, tool counts, Task calls.
 
 Usage: scan_sessions.py [session-id prefix, e.g. 20261016]
 

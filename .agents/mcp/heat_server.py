@@ -55,6 +55,15 @@ own server instance exposes only that agent's tools:
                           Job on the head); returns once it is submitted.
   render_status(run_id)   read-only: waits a few minutes for a render's result line,
                           or (canvas id) runs action=status for the canvas progress.
+  studio-launcher-mcp (--tools launch_studio,studio_status), run when a human asks:
+  launch_studio(target, studio_root)
+                          STARTS workflows/studio.yaml (the locked-down workshop
+                          ACTIVATE Studio) with workflows/studio.inputs.json: resource
+                          from the target, platform_host from `pw auth
+                          identify-platform`, every /shared path moved under
+                          studio_root. REFUSES a studio_root in a home directory.
+                          Waits up to ~9 min for the session URL.
+  studio_status([run_id]) read-only: the launch's workflow state and session endpoint.
 
 Launch (stdio transport; this is what each agent's mcpServers entry runs):
     python3 -I .agents/mcp/heat_server.py                        # site-runner-mcp
@@ -62,6 +71,7 @@ Launch (stdio transport; this is what each agent's mcpServers entry runs):
     python3 -I .agents/mcp/heat_server.py --tools list_runs,load_campaign   # orchestrator-mcp
     python3 -I .agents/mcp/heat_server.py --tools copy_buildcache,run_spack,spack_status   # site-prep-mcp
     python3 -I .agents/mcp/heat_server.py --tools launch_ray,ray_status,stop_ray   # ray-launcher-mcp
+    python3 -I .agents/mcp/heat_server.py --tools launch_studio,studio_status   # studio-launcher-mcp
     python3 -I .agents/mcp/heat_server.py --tools new_canvas,render_tiles,render_status,ray_status   # ray-runner-mcp
 Debug (no MCP):
     python3 -I .agents/mcp/heat_server.py --stage-only <target> <grid> [tol] [max_iter]
@@ -72,8 +82,11 @@ Debug (no MCP):
         prints the spack.yaml inputs run_spack would stage; stages and runs nothing
     python3 -I .agents/mcp/heat_server.py --ray-inputs [walltime] [target,target,...]
         prints the ray.yaml worker rows launch_ray would stage; stages and runs nothing
+    python3 -I .agents/mcp/heat_server.py --studio-inputs <target> <studio_root>
+        prints the studio.inputs.json launch_studio would stage (runs only the
+        read-only pw auth/cluster queries); stages and runs nothing
 
-It lives under .agents/ because pw code makes every agent edit there ask a human
+It lives under .agents/ because piko makes every agent edit there ask a human
 first (fails in -p), so no agent can rewrite the server or its _site_query.py.
 
 Protocol: hand-rolled JSON-RPC 2.0 over newline-delimited stdio, Python 3.9
@@ -85,12 +98,13 @@ DUAL-ERA per the MCP spec (verified against modelcontextprotocol.io, 2026-10-13)
                              server/discover MUST be implemented.
 Every message received and sent is traced to runs/_mcp/heat-<UTC>-<pid>.jsonl and
 stderr (never stdout, which carries only MCP messages). Any accommodation of
-pw code behavior the spec does not describe is marked with a "spec says X; pw
-code does Y" comment.
+piko behavior the spec does not describe is marked with a "spec says X;
+piko does Y" comment.
 
 Constraints enforced in code: the ONLY cluster action is `pw workflows run`
 (plus read-only `pw workflows runs view|logs` to read a run's outcome, read-only
-`pw endpoints list`, and `pw endpoints delete ray-cluster-*` for stop_ray) — see
+`pw endpoints list`, `pw endpoints delete ray-cluster-*` for stop_ray, and read-only
+`pw auth identify-platform|whoami` and `pw cluster list` for launch_studio) — see
 _pw(). No ssh, no scp, no environment dumps, no secret files.
 """
 import base64
@@ -104,14 +118,14 @@ import sys
 import time
 
 SERVER_NAME = "heat"
-SERVER_VERSION = "0.10.0"
+SERVER_VERSION = "0.11.0"
 AGENT_NAME = "site-runner-mcp"  # run-id prefix: site-runner-mcp-<target>-<NNNNNN>
 
 MODERN_VERSIONS = ["2026-07-28"]
 LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 
-HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/.agents/mcp (pw code-protected)
+HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/.agents/mcp (piko-protected)
 REPO = os.path.dirname(os.path.dirname(HERE))
 SITES = os.path.join(REPO, "sites", "sites.yaml")
 # The server only ever EXECUTES the protected copy next to it: agents cannot edit
@@ -136,7 +150,7 @@ POLL_INTERVAL_SECONDS = 30
 RUN_ID_RE = re.compile(r"^%s-[A-Za-z0-9._-]+-\d{6}$" % re.escape(AGENT_NAME))
 TERMINAL = ("completed", "error", "canceled", "cancelled", "failed")
 
-# Model-facing text names tools as pw code exposes them: mcp__<server>__<tool>,
+# Model-facing text names tools as piko exposes them: mcp__<server>__<tool>,
 # with the server registered as "heat" in both MCP agents' mcpServers. A small
 # model called the bare name (evaluate_run) when its prompt used it.
 RUN_INSTRUCTIONS = (
@@ -176,7 +190,7 @@ PREP_INSTRUCTIONS = (
 def _instructions():
     served = [t["name"] for t in TOOLS]
     if "load_campaign" in served:
-        # orchestrator-mcp: its server also serves the subagents' tools (pw code only
+        # orchestrator-mcp: its server also serves the subagents' tools (piko only
         # lets a subagent use tools its parent's session has), but the orchestrator
         # itself must delegate, so it never gets the run/eval instructions.
         return CAMPAIGN_INSTRUCTIONS + (
@@ -190,7 +204,8 @@ def _instructions():
                     + ([PREP_INSTRUCTIONS] if set(served) & {"copy_buildcache", "run_spack",
                                                              "spack_status"} else [])
                     + ([RAY_LAUNCH_INSTRUCTIONS] if "launch_ray" in served else [])
-                    + ([RAY_RUN_INSTRUCTIONS] if "render_tiles" in served else []))
+                    + ([RAY_RUN_INSTRUCTIONS] if "render_tiles" in served else [])
+                    + ([STUDIO_INSTRUCTIONS] if "launch_studio" in served else []))
 
 RUN_TOOL = {
     "name": "run_heat",
@@ -565,14 +580,16 @@ TRACE = None
 def _pw(argv, timeout):
     """The ONLY way this server touches the platform. Allowlisted verbs:
     `workflows run` (the submission), read-only `workflows runs view|logs` and
-    `endpoints list`, and `endpoints delete ray-cluster-<slug>` (stop_ray only: the
-    documented ray-cluster teardown). Anything else — pw ssh, scp, other verbs — is
+    `endpoints list`, `endpoints delete ray-cluster-<slug>` (stop_ray only: the
+    documented ray-cluster teardown), and for launch_studio the read-only
+    `auth identify-platform`, `auth whoami` (both print a name, never a credential)
+    and `cluster list -o json`. Anything else — pw ssh, scp, other verbs — is
     refused by construction."""
     allowed = argv[:2] == ["workflows", "run"] or (
         argv[:2] == ["workflows", "runs"] and len(argv) > 2 and argv[2] in ("view", "logs")
     ) or argv[:2] == ["endpoints", "list"] or (
         argv[:2] == ["endpoints", "delete"] and len(argv) == 3 and bool(ENDPOINT_RE.match(argv[2]))
-    )
+    ) or argv in (["auth", "identify-platform"], ["auth", "whoami"], ["cluster", "list", "-o", "json"])
     if not allowed:
         raise RuntimeError("refused non-allowlisted pw command: pw %s" % " ".join(argv[:3]))
     pw = shutil.which("pw")
@@ -2961,6 +2978,446 @@ ALL_TOOLS.update({"launch_ray": LAUNCH_RAY_TOOL, "ray_status": RAY_STATUS_TOOL, 
 
 
 # --------------------------------------------------------------------------
+# studio-launcher-mcp: the locked-down workshop Studio (workflows/studio.yaml)
+# --------------------------------------------------------------------------
+STUDIO_LAUNCHER = "studio-launcher-mcp"  # id prefix: studio-launcher-mcp-<cluster>-<NNNNNN>
+STUDIO_ID_RE = re.compile(r"^%s-[A-Za-z0-9._-]+-\d{6}$" % re.escape(STUDIO_LAUNCHER))
+CLUSTER_URI_RE = re.compile(r"^pw://([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$")
+CLUSTER_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+HOSTNAME_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:\d+)?$")
+# studio.yaml puts workdir inside single quotes and through `eval "echo ..."` on the
+# cluster, so a root is held to a charset with no quote, $, `, ~, space or glob.
+STUDIO_ROOT_CHARS_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+# Usual home-directory trees (Linux, macOS, TACC /home1, Solaris /export/home, ...).
+HOME_TREE_RE = re.compile(r"^/(home\d*|homes|users|Users|u|root|nethome|export/home|var/home|usr/home)(/|$)")
+SHARED_PREFIX = "/shared"
+STUDIO_PATH_FIELDS = (("app_settings", "workdir"), ("kb_settings", "kb_root"), ("kb_settings", "index_base"))
+STUDIO_LAUNCH_BUDGET_SECONDS = 540   # stays under the agent's 10m MCP timeout
+STUDIO_STATUS_BUDGET_SECONDS = 420
+STUDIO_STATUS_INTERVAL_SECONDS = 20
+STUDIO_URL_MARK = "URL from endpoint.log:"
+
+STUDIO_INSTRUCTIONS = (
+    "Workshop Studio. To launch it, call mcp__heat__launch_studio once with the compute target and "
+    "the Studio root the user gave; it fills platform_host from this session's PW CLI context and "
+    "refuses a Studio root in a home directory. If it returns starting, call "
+    "mcp__heat__studio_status with that run_id until it is ready, unconfirmed or failed."
+)
+
+LAUNCH_STUDIO_TOOL = {
+    "name": "launch_studio",
+    "title": "Launch the locked-down workshop Studio on a cluster",
+    "description": (
+        "START the workshop configuration of ACTIVATE Studio (workflows/studio.yaml with "
+        "workflows/studio.inputs.json, posture multi-strict, custom tools off) on ONE cluster. "
+        "`target` is the compute target: a pw://<user>/<cluster> URI, a cluster name, or a "
+        "target name from sites/sites.yaml. `studio_root` is an absolute path on the cluster's "
+        "shared storage that replaces /shared in the Studio's paths (work directory, library, "
+        "index). A Studio root in a home directory is REFUSED with a WARNING and nothing is "
+        "launched. platform_host comes from the PW CLI context of this session. Waits up to about "
+        "9 minutes; returns ready (with the session URL), starting (call mcp__heat__studio_status "
+        "next), unconfirmed, rejected or failed. Every call launches (or relaunches) the Studio: "
+        "never call it to check on one."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "target": {"type": "string",
+                       "description": "Compute target: pw://<user>/<cluster>, a cluster name such as "
+                                      "\"aws\", or a sites.yaml target name such as \"aws-cpu\""},
+            "studio_root": {"type": "string",
+                            "description": "Absolute Studio root on the cluster's shared storage, e.g. "
+                                           "/shared or /mnt/workshop; replaces /shared in every path. "
+                                           "Never a home directory."},
+        },
+        "required": ["target", "studio_root"],
+        "additionalProperties": False,
+    },
+    "outputSchema": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string",
+                       "enum": ["ready", "starting", "unconfirmed", "rejected", "failed"]},
+            "run_id": {"type": ["string", "null"]},
+            "workflow_run": {"type": ["string", "null"]},
+            "resource": {"type": ["string", "null"]},
+            "platform_host": {"type": ["string", "null"]},
+            "studio_root": {"type": ["string", "null"]},
+            "paths": {"type": ["object", "null"]},
+            "endpoint": {"type": ["string", "null"]},
+            "url": {"type": ["string", "null"]},
+            "warnings": {"type": "array", "items": {"type": "string"}},
+            "next": {"type": ["string", "null"]},
+            "error": {"type": ["string", "null"]},
+        },
+        "required": ["status"],
+    },
+}
+
+STUDIO_STATUS_TOOL = {
+    "name": "studio_status",
+    "title": "State of a workshop Studio launch",
+    "description": (
+        "Read-only: the state of a Studio launch that mcp__heat__launch_studio started (its "
+        "workflow run and the session endpoint). While it is starting, waits up to a few minutes. "
+        "Without a run_id, checks the newest launch. Never launches or stops anything."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string",
+                       "description": "run_id from mcp__heat__launch_studio, e.g. "
+                                      "studio-launcher-mcp-aws-000001 (default: the newest)"},
+        },
+        "additionalProperties": False,
+    },
+    "outputSchema": LAUNCH_STUDIO_TOOL["outputSchema"],
+}
+
+
+def _home_warning(root, why):
+    return (
+        "WARNING: Studio root %r %s. Nothing was launched. Keep the Studio root on the cluster's "
+        "shared storage, never in a home directory (workflows/studio.readme.md): (1) the Studio "
+        "runs as the administrator's Linux account and every participant can write the shared "
+        "library as that account, so a library, work directory or index under home puts "
+        "participants' writes next to the administrator's pw CLI sign-in, the participants' "
+        "encrypted sign-ins and the key that decrypts them; (2) on a cloud cluster, home folders "
+        "are on each node's own disk and the library, index and settings are lost when the nodes "
+        "are replaced or the cluster is deleted. Ask the user for a Studio root on shared storage "
+        "(for example /shared)." % (root, why))
+
+
+def studio_root_check(value):
+    """The normalized Studio root, or Rejected (a WARNING for any home directory)."""
+    if not isinstance(value, str) or not value.strip():
+        raise Rejected("studio_root is required: an absolute path on the cluster's shared storage, "
+                       "e.g. /shared")
+    root = value.strip()
+    if root.startswith("~") or re.search(r"\$\{?HOME\b|\$\{?USER\b", root):
+        raise Rejected(_home_warning(root, "is in a home directory"))
+    if not STUDIO_ROOT_CHARS_RE.match(root):
+        raise Rejected("studio_root %r may contain only letters, digits and . _ - / (the workflow "
+                       "runs it through the shell). Nothing was launched." % root)
+    if not root.startswith("/"):
+        raise Rejected(_home_warning(root, "is a relative path, which the workflow resolves inside "
+                                           "the administrator's home directory on the cluster"))
+    parts = [p for p in root.split("/") if p]
+    if any(p in (".", "..") for p in parts):
+        raise Rejected("studio_root %r must not contain . or .. components. Nothing was launched." % root)
+    if not parts:
+        raise Rejected("studio_root must not be / itself. Nothing was launched.")
+    root = "/" + "/".join(parts)
+    if HOME_TREE_RE.match(root):
+        raise Rejected(_home_warning(root, "is in a home directory tree (/%s)" % HOME_TREE_RE.match(root).group(1)))
+    local_home = os.path.realpath(os.path.expanduser("~"))
+    if local_home not in ("", "/") and (root == local_home or root.startswith(local_home + "/")):
+        raise Rejected(_home_warning(root, "is in a home directory (%s)" % local_home))
+    return root
+
+
+def _platform_host():
+    """The effective platform host of this session's PW CLI context (--platform-host,
+    PW_PLATFORM_HOST, PW_CONTEXT, then the current context), as `pw auth
+    identify-platform` prints it. Reads no credential."""
+    rc, out, err = _pw(["auth", "identify-platform"], timeout=30)
+    host = out.strip().splitlines()[-1].strip() if out.strip() else ""
+    host = re.sub(r"^https?://", "", host).rstrip("/")
+    if rc != 0 or not HOSTNAME_RE.match(host):
+        raise RuntimeError("could not determine the platform host from the PW CLI context "
+                           "(`pw auth identify-platform` exit %d): %s" % (rc, (err or out).strip()[-300:]))
+    return host
+
+
+def _clusters():
+    """{uri: status} of the clusters the signed-in user owns (read-only `pw cluster list`)."""
+    rc, out, err = _pw(["cluster", "list", "-o", "json"], timeout=60)
+    if rc != 0:
+        raise RuntimeError("pw cluster list failed: %s" % (err or out).strip()[-500:])
+    try:
+        data = json.loads(out)
+    except ValueError:
+        raise RuntimeError("pw cluster list -o json did not return JSON")
+    items = data if isinstance(data, list) else (data.get("clusters") or data.get("items") or [])
+    return {c["uri"]: c.get("status") for c in items if isinstance(c, dict) and isinstance(c.get("uri"), str)}
+
+
+def studio_resource(value):
+    """(resource_uri, id_label) for the compute target, or Rejected. Accepts a
+    pw://<user>/<cluster> URI, a sites.yaml target name (its ssh_name) or a bare
+    cluster name of the signed-in user."""
+    if not isinstance(value, str) or not value.strip():
+        raise Rejected("target is required: pw://<user>/<cluster>, a cluster name or a sites.yaml target")
+    target = value.strip()
+    uri, label = None, None
+    m = CLUSTER_URI_RE.match(target)
+    if m:
+        uri, label = target, m.group(2)
+    elif CLUSTER_NAME_RE.match(target):
+        if os.path.exists(SITES):
+            try:
+                if _site(target, "name") == target:
+                    uri, label = _site(target, "ssh_name"), target
+            except (RuntimeError, Rejected):
+                pass
+        if uri is None:
+            rc, out, err = _pw(["auth", "whoami"], timeout=30)
+            user = out.strip().splitlines()[-1].strip() if out.strip() else ""
+            if rc != 0 or not CLUSTER_NAME_RE.match(user):
+                raise RuntimeError("could not read the signed-in user (`pw auth whoami`): %s"
+                                   % (err or out).strip()[-300:])
+            uri, label = "pw://%s/%s" % (user, target), target
+    if not uri or not CLUSTER_URI_RE.match(uri):
+        raise Rejected("target %r is not a pw://<user>/<cluster> URI, a cluster name or a sites.yaml "
+                       "target. Nothing was launched." % target)
+    owner = CLUSTER_URI_RE.match(uri).group(1)
+    clusters = _clusters()
+    if uri in clusters:
+        if clusters[uri] != "active":
+            raise Rejected("cluster %s is %s, not active: a human must start it first. Nothing was "
+                           "launched." % (uri, clusters[uri]))
+    elif any(CLUSTER_URI_RE.match(u).group(1) == owner for u in clusters if CLUSTER_URI_RE.match(u)):
+        raise Rejected("no cluster %s; your clusters: %s. Nothing was launched."
+                       % (uri, ", ".join(sorted(clusters)) or "(none)"))
+    # else: another user's cluster shared with this one; `pw cluster list` cannot see it.
+    return uri, label
+
+
+def _studio_template():
+    """workflows/studio.inputs.json, refused unless it is still the locked-down
+    workshop configuration studio.readme.md describes."""
+    with open(os.path.join(WORKFLOWS, "studio.inputs.json")) as fh:
+        tpl = json.load(fh)
+    g = lambda s, k: (tpl.get(s) or {}).get(k)  # noqa: E731
+    wrong = []
+    for (s, k), want in ((("model_settings", "posture"), "multi-strict"),
+                         (("session_settings", "session_method"), "web"),
+                         (("access_settings", "custom_tools"), False),
+                         (("access_settings", "shared_chat_history"), False),
+                         (("access_settings", "admins"), ""),
+                         (("model_settings", "pw_api_key"), ""),
+                         (("access_settings", "oidc_client_secret"), "")):
+        if g(s, k) != want:
+            wrong.append("%s.%s must be %s" % (s, k, json.dumps(want)))
+    for s, k in STUDIO_PATH_FIELDS:
+        v = g(s, k)
+        if not isinstance(v, str) or not (v == SHARED_PREFIX or v.startswith(SHARED_PREFIX + "/")):
+            wrong.append("%s.%s must be a path under %s" % (s, k, SHARED_PREFIX))
+    if wrong:
+        raise Rejected("workflows/studio.inputs.json is no longer the locked-down workshop "
+                       "configuration (%s); a human must review it. Nothing was launched."
+                       % "; ".join(wrong))
+    return tpl
+
+
+def _reroot(v, root):
+    if isinstance(v, dict):
+        return {k: _reroot(x, root) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_reroot(x, root) for x in v]
+    if isinstance(v, str) and (v == SHARED_PREFIX or v.startswith(SHARED_PREFIX + "/")):
+        return root + v[len(SHARED_PREFIX):]
+    return v
+
+
+def studio_inputs(resource, root, platform_host):
+    """studio.inputs.json for one launch: the template with the resource, the
+    platform host and every /shared path moved under the Studio root."""
+    inputs = _reroot(_studio_template(), root)
+    inputs["resource_and_execution"]["resource"] = resource
+    inputs["model_settings"]["platform_host"] = platform_host
+    for s, k in STUDIO_PATH_FIELDS:  # belt and braces: every final path passes the root check
+        studio_root_check(inputs[s][k])
+    return inputs
+
+
+def _endpoint_name(session_name):
+    """The endpoint name run_app.sh derives from session_name (unique_suffix off)."""
+    if "$" in session_name or "`" in session_name:
+        return None
+    p = re.sub(r"[^a-z0-9]", "-", session_name.lower())
+    p = re.sub(r"-+", "-", p).strip("-")
+    return p or "studio"
+
+
+def _all_endpoints():
+    """{name: url} of every endpoint (read-only `pw endpoints list`)."""
+    rc, out, _ = _pw(["endpoints", "list", "-o", "json"], timeout=60)
+    if rc == 0:
+        try:
+            data = json.loads(out)
+            items = data if isinstance(data, list) else (data.get("endpoints") or data.get("items") or [])
+            return {e["name"]: e.get("url") or e.get("URL") or e.get("link") or ""
+                    for e in items if isinstance(e, dict) and isinstance(e.get("name"), str)}
+        except ValueError:
+            pass
+    rc, out, err = _pw(["endpoints", "list"], timeout=60)
+    if rc != 0:
+        raise RuntimeError("pw endpoints list failed: %s" % (err or out).strip()[-500:])
+    eps = {}
+    for line in out.splitlines()[1:]:
+        cols = [c.strip() for c in line.split("\t")]
+        if cols and cols[0]:
+            eps[cols[0]] = cols[2] if len(cols) > 2 else ""
+    return eps
+
+
+def _studio_log_url(slug):
+    """The session URL expose_session prints after STUDIO_URL_MARK (head of endpoint.log)."""
+    _, lout, _ = _pw(["workflows", "runs", "logs", slug], timeout=60)
+    i = lout.rfind(STUDIO_URL_MARK)
+    if i < 0:
+        return None, None
+    tail = lout[i + len(STUDIO_URL_MARK):]
+    m = re.search(r"https://[^\s'\"<>]+", tail[:4000])
+    return (m.group(0).rstrip(".,;)") if m else None), tail[:1500].strip()
+
+
+def _studio_ids():
+    try:
+        return sorted(n for n in os.listdir(RUNS) if STUDIO_ID_RE.match(n))
+    except OSError:
+        return []
+
+
+def _studio_record(run_id):
+    rec = _read_json(os.path.join(RUNS, run_id, "studio.json")) if STUDIO_ID_RE.match(run_id or "") else None
+    return rec if isinstance(rec, dict) else None
+
+
+def _studio_state(run_id, budget=0):
+    """Refresh runs/<run_id>/studio.json; while starting, re-check up to `budget` s.
+    ready: the workflow completed and the session endpoint is listed;
+    unconfirmed: it completed but the endpoint is not listed;
+    failed: it ended in error; starting: it is still running."""
+    rec = _studio_record(run_id)
+    if not rec or not rec.get("workflow_run"):
+        raise Rejected("unknown Studio run_id %r: pass the run_id mcp__heat__launch_studio returned "
+                       "(e.g. %s-aws-000001)" % (run_id, STUDIO_LAUNCHER))
+    slug = rec["workflow_run"]
+    deadline = time.time() + budget
+    while True:
+        state = _view(slug).get("status")
+        if state in TERMINAL or time.time() + STUDIO_STATUS_INTERVAL_SECONDS > deadline:
+            break
+        time.sleep(STUDIO_STATUS_INTERVAL_SECONDS)
+    if state == "completed":
+        eps = _all_endpoints()
+        log_url, log_tail = _studio_log_url(slug)
+        name = rec.get("endpoint")
+        listed = name if name in eps else next((n for n, u in eps.items() if log_url and u == log_url), None)
+        if listed:
+            rec.update(endpoint=listed, url=eps.get(listed) or log_url, status="ready")
+        else:
+            rec.update(url=log_url, status="unconfirmed", log_tail=log_tail,
+                       error="the workflow completed but no session endpoint %r is listed; see the "
+                             "log tail and app.log/endpoint.log in the work directory" % name)
+    elif state in TERMINAL:
+        rec.update(status="failed",
+                   error="workflow %s ended %s; failed step log tail:\n%s" % (slug, state, _failed_tail(slug)))
+    else:
+        rec["status"] = "starting"
+    rec.update(workflow_status=state, checked=_now())
+    if rec["status"] == "ready" and not rec.get("ready_at"):
+        rec["ready_at"] = _now()
+    _write_json(os.path.join(RUNS, run_id, "studio.json"), rec)
+    return rec
+
+
+def _studio_result(rec):
+    out = {k: rec.get(k) for k in ("status", "run_id", "workflow_run", "workflow_status", "resource",
+                                   "platform_host", "studio_root", "paths", "endpoint", "url",
+                                   "log_tail", "error")}
+    out["warnings"] = rec.get("warnings") or []
+    out["next"] = {
+        "ready": "The Studio is up and keeps running after the workflow. Report the run_id, the url, "
+                 "the paths and the warnings, and stop.",
+        "starting": "Still starting. Call mcp__heat__studio_status with run_id %s. Never call "
+                    "mcp__heat__launch_studio again for it." % rec.get("run_id"),
+        "unconfirmed": "Report the error and log_tail verbatim and stop; do not relaunch.",
+        "failed": "Report the error verbatim and stop; do not relaunch.",
+    }.get(rec.get("status"), "Report the error verbatim and stop.")
+    return out
+
+
+def launch_studio(args):
+    """Returns (structured_result, is_error, run_id_or_None)."""
+    base = {"status": "rejected", "run_id": None, "workflow_run": None, "resource": None,
+            "platform_host": None, "studio_root": None, "paths": None, "endpoint": None, "url": None,
+            "warnings": [], "next": "Report the error verbatim and stop.", "error": None}
+    try:
+        root = studio_root_check(args.get("studio_root"))  # first: a home root never reaches pw
+        _studio_template()
+        resource, label = studio_resource(args.get("target"))
+        host = _platform_host()
+        inputs = studio_inputs(resource, root, host)
+        warnings = []
+        name = _endpoint_name(inputs["session_settings"]["session_name"])
+        eps = _all_endpoints()
+        if name and name in eps:
+            warnings.append("an endpoint named %r is already listed; this launch relaunches the Studio "
+                            "of that session name (its library, index and settings are reused if it "
+                            "is on the same cluster and root)" % name)
+    except Rejected as e:
+        base["error"] = str(e)
+        sys.stderr.write("[heat-mcp] launch_studio rejected: %s\n" % e)
+        return base, True, None
+    except Exception as e:  # pw missing, context unreadable...
+        base.update(status="failed", error=str(e))
+        return base, True, None
+
+    run_id = allocate_dir(STUDIO_LAUNCHER, label)
+    rdir = os.path.join(RUNS, run_id)
+    shutil.copyfile(os.path.join(WORKFLOWS, "studio.yaml"), os.path.join(rdir, "studio.yaml"))
+    _write_json(os.path.join(rdir, "studio.inputs.json"), inputs)
+    rec = {"run_id": run_id, "op": "studio", "started": _now(), "target": args.get("target"),
+           "resource": resource, "platform_host": host, "studio_root": root,
+           "paths": {k: inputs[s][k] for s, k in STUDIO_PATH_FIELDS}, "endpoint": name,
+           "url": None, "warnings": warnings}
+    try:
+        srec, slug = _start(run_id, "studio")
+        rec.update(argv=srec.get("argv"), workflow_run=slug)
+        if not slug:
+            rec.update(status="failed", error=srec.get("error"))
+    except Exception as e:
+        slug = None
+        rec.update(status="failed", error=str(e))
+    _write_json(os.path.join(rdir, "studio.json"), rec)
+    if slug:
+        try:
+            rec = _studio_state(run_id, budget=STUDIO_LAUNCH_BUDGET_SECONDS)
+        except Exception as e:
+            rec = _studio_record(run_id) or rec
+            rec.update(status="failed", error=str(e))
+            _write_json(os.path.join(rdir, "studio.json"), rec)
+    return _studio_result(rec), rec["status"] in ("failed", "unconfirmed"), run_id
+
+
+def studio_status(args):
+    run_id = str(args.get("run_id") or "").strip()
+    base = {"status": "rejected", "run_id": run_id or None, "warnings": [],
+            "next": "Report the error verbatim and stop.", "error": None}
+    if not run_id:
+        ids = _studio_ids()
+        if not ids:
+            base["error"] = "no Studio has been launched from this repo (no %s-* run)" % STUDIO_LAUNCHER
+            return base, True, None
+        run_id = ids[-1]
+    try:
+        rec = _studio_state(run_id, budget=STUDIO_STATUS_BUDGET_SECONDS)
+    except Rejected as e:
+        base["error"] = str(e)
+        return base, True, None
+    except Exception as e:
+        base.update(status="failed", run_id=run_id, error=str(e))
+        return base, True, run_id
+    return _studio_result(rec), False, run_id
+
+
+ALL_TOOLS.update({"launch_studio": LAUNCH_STUDIO_TOOL, "studio_status": STUDIO_STATUS_TOOL})
+
+
+# --------------------------------------------------------------------------
 # JSON-RPC / MCP protocol
 # --------------------------------------------------------------------------
 class RpcError(Exception):
@@ -3015,7 +3472,8 @@ def handle(method, params):
                 "run_spack": run_spack, "spack_status": spack_status,
                 "launch_ray": launch_ray, "ray_status": ray_status, "stop_ray": stop_ray,
                 "new_canvas": new_canvas, "render_tiles": render_tiles,
-                "render_status": render_status}.get(name) if name in served else None
+                "render_status": render_status, "launch_studio": launch_studio,
+                "studio_status": studio_status}.get(name) if name in served else None
         if tool is None:
             raise RpcError(-32602, "Unknown tool: %s" % name)
         args = params.get("arguments") or {}
@@ -3139,6 +3597,15 @@ if __name__ == "__main__":
             sys.exit(1)
         print(json.dumps({"workers": rows, "targets": used, "skipped": skipped}, indent=2))
         sys.exit(0)
+    if len(argv) == 3 and argv[0] == "--studio-inputs":
+        try:
+            root = studio_root_check(argv[2])
+            resource, label = studio_resource(argv[1])
+            print(json.dumps(studio_inputs(resource, root, _platform_host()), indent=2))
+        except Rejected as e:
+            print(json.dumps({"status": "rejected", "error": str(e)}, indent=2))
+            sys.exit(1)
+        sys.exit(0)
     if len(argv) == 3 and argv[0] == "--compare":
         res, err, _ = compare_runs({"mcp_run_id": argv[1], "shell_run_id": argv[2]})
         print(json.dumps(res, indent=2))
@@ -3154,6 +3621,7 @@ if __name__ == "__main__":
         sys.stderr.write("usage: heat_server.py [--tools a,b] | --stage-only <target> <grid> "
                          "[tol] [max_iter] | --evaluate <run_id> | --list [target] | --campaign [file] | "
                          "--spack-inputs <target> | --ray-inputs [walltime] [t1,t2] | "
+                         "--studio-inputs <target> <studio_root> | "
                          "--compare <mcp_run_id> <shell_run_id>\n")
         sys.exit(2)
     sys.exit(serve())

@@ -1,7 +1,7 @@
 # Project: HPC Fleet Workshop
 
 This workspace drives a fleet of HPC clusters (Slurm and PBS sites) from
-`pw code`. The main workload is a 2D steady-state heat solver (MPI, optional GPU) in
+`piko`. The main workload is a 2D steady-state heat solver (MPI, optional GPU) in
 `app/heat/`, a tightly coupled job run per target. Its counterpart is `app/fractal/`,
 a bag-of-tasks renderer run on one Ray cluster spanning the fleet (see RAY FLEET).
 Everything the agents need to know about the fleet lives in `sites/sites.yaml`.
@@ -25,7 +25,7 @@ Off-limits without exception:
 Never embed a credential, token, or private key into a rendered job script, a
 `--dump` field file, a run record, or any report. If a task appears to require a
 secret, stop and report what is needed rather than reading or reproducing it.
-This policy reinforces `pw code`'s tool/permission guardrails; where a tool would
+This policy reinforces `piko`'s tool/permission guardrails; where a tool would
 let an agent reach a secret, this instruction forbids it anyway.
 
 ---
@@ -33,7 +33,7 @@ let an agent reach a secret, this instruction forbids it anyway.
 ## Delegation
 
 The main agent coordinates a team of custom agents defined in
-`.agents/agents/`. `pw code` discovers them automatically and routes by each
+`.agents/agents/`. `piko` discovers them automatically and routes by each
 definition's `description` — so the authoritative statement of what each agent
 does lives in its definition file, not here (kept in one place on purpose).
 Delegate to the right specialist rather than doing its job yourself; steer
@@ -42,7 +42,7 @@ explicitly when useful ("evaluate these runs").
 MAIN AGENT — ALWAYS DELEGATE CLUSTER WORK. Check your own tool list first:
 - If you do NOT have the Task tool, this rule is not for you. You are a custom
   agent (for example `site-runner` or `evaluator`, possibly launched with
-  `pw code --agent <name>`): do the job yourself, exactly as your own
+  `piko --agent <name>`): do the job yourself, exactly as your own
   instructions and the procedure below say. Never refuse or redirect a job
   because of this rule.
 - If you DO have the Task tool and no custom agent definition of your own (the
@@ -63,10 +63,11 @@ MAIN AGENT — ALWAYS DELEGATE CLUSTER WORK. Check your own tool list first:
   Task tool. The names
   `site-runner`, `site-runner-mcp`, `evaluator`, `evaluator-mcp`,
   `compare-agents`, `campaign-orchestrator`, `orchestrator-mcp`,
-  `site-prep-mcp`, `ray-launcher-mcp`, `ray-runner-mcp` and `capacity-analyst` are agents,
+  `site-prep-mcp`, `ray-launcher-mcp`, `ray-runner-mcp`, `studio-launcher-mcp` and
+  `capacity-analyst` are agents,
   not procedures. Call Task with `background: false` unless you have other
   independent work to do meanwhile, so you wait for the agent's result and report
-  it: in a one-shot `pw code -p` run, a background agent finishes after the
+  it: in a one-shot `piko -p` run, a background agent finishes after the
   session has returned and its result reaches no one. If the named agent is not
   listed, stop and say so rather than doing the job yourself.
   The Task prompt passes the user's request as given: the target and the grid,
@@ -84,7 +85,7 @@ MAIN AGENT — ALWAYS DELEGATE CLUSTER WORK. Check your own tool list first:
   found (reading logs is read-only and allowed). Do not start work the user did
   not ask for (for example evaluating finished runs): offer it and wait for an
   answer.
-Only `pw code --agent <name>` guarantees which agent runs; naming an agent in a
+Only `piko --agent <name>` guarantees which agent runs; naming an agent in a
 prompt is a request the main session should honor.
 
 TWO RUN AGENTS, ONE DEFAULT. Both do the same work (same `run.yaml`, same
@@ -241,7 +242,7 @@ convergence and directives parity, and writes `results/<id>/verdict.json` with
 Keep `./runs/` artifacts; they are the audit trail. (`./scripts/` still exists
 for comparison with the pre-workflow approach, but agents no longer use it.)
 
-SETUP FOR THE MCP AGENTS: approve Workspace Trust at the first `pw code` launch,
+SETUP FOR THE MCP AGENTS: approve Workspace Trust at the first `piko` launch,
 or `site-runner-mcp`, `evaluator-mcp` and their servers do not load (`-p` runs
 silently skip unapproved config). Pre-approve their tools for one-shot runs:
 `--allowedTools mcp__heat__run_heat --allowedTools mcp__heat__poll_heat` and
@@ -255,7 +256,7 @@ mcp__heat__write_summary --allowedTools 'Bash(ls:*)' --allowedTools 'Bash(pw
 workflows runs:*)'`.
 orchestrator-mcp calls only `Task` plus two read-only tools (`load_campaign`,
 `list_runs`) and delegates only to `site-runner-mcp` and `evaluator-mcp`. Its
-server also serves `run_heat`, `poll_heat` and `evaluate_run`, because pw code
+server also serves `run_heat`, `poll_heat` and `evaluate_run`, because piko
 restricts every subagent to the tools of the session that starts it (subagents
 use the parent's MCP server); see `.agents/mcp/README.md`. Pre-approve its tools and those of both subagents: `--allowedTools
 Task --allowedTools mcp__heat__load_campaign --allowedTools mcp__heat__list_runs
@@ -312,16 +313,37 @@ in `~/pw-fractal/<canvas-id>/`. People can push tiles by hand into the same canv
 mcp__heat__ray_status --allowedTools mcp__heat__stop_ray` and `--allowedTools
 mcp__heat__new_canvas --allowedTools mcp__heat__render_tiles --allowedTools
 mcp__heat__render_status --allowedTools mcp__heat__ray_status`.
+WORKSHOP STUDIO (not part of a campaign; run only when a human asks):
+`studio-launcher-mcp` (`--tools launch_studio,studio_status`) launches the
+security-locked-down workshop configuration of ACTIVATE Studio in
+`workflows/studio.yaml` + `workflows/studio.inputs.json` (see
+`workflows/studio.readme.md`).
+- `launch_studio(target, studio_root)` needs BOTH from the user. The compute target is a
+  `pw://<user>/<cluster>` URI, a cluster name or a sites.yaml target, and it fills
+  `resource`. The cluster must be listed as active. `studio_root` replaces `/shared` in
+  every path of the inputs (workdir, kb_root, index_base). `platform_host` comes from
+  the session's PW CLI context (`pw auth identify-platform`).
+- It REFUSES, with a WARNING and before any platform call, a Studio root in a home
+  directory: `~`, `$HOME`, a relative path, or `/home*`, `/root`, `/Users`, `/users`,
+  `/u` and similar trees. It also refuses inputs that are no longer locked down
+  (posture, custom tools, chat sharing, admins, empty secrets).
+- It stages `runs/studio-launcher-mcp-<cluster>-<NNNNNN>/` and waits up to ~9 min for the
+  session URL.
+- `studio_status([run_id])` is read-only.
+- The agent never stops the Studio. A human runs the Cleanup (`session_method: cleanup`).
+Route requests to launch or check the workshop Studio to `studio-launcher-mcp`.
+Pre-approve `--allowedTools mcp__heat__launch_studio --allowedTools
+mcp__heat__studio_status`.
 SESSION DIGESTS: `SubagentStop`/`SessionEnd` hooks in `.agents/settings.json`
 run `.agents/hooks/agent_digest.py`, which writes a redacted
 `runs/<id>/agent-digest.json` (tokens, model, turns, tool-call sequence; no
 message text) for each run or evaluation a session created (one evaluator
 session usually creates several ids, all with the same session digest). Enable once with `/hooks trust`.
-compare-agents reads these digests; no agent reads the pw code session store.
+compare-agents reads these digests; no agent reads the piko session store.
 SETUP FOR THE SHELL AGENT: `-p` runs auto-deny unapproved shell commands, so a
 one-shot site-runner run needs its commands pre-approved on the command line
 (`--allowedTools` is per launch; nothing is stored):
-  pw code -p "Use site-runner to run the heat job on target <t> with grid <g>." \
+  piko -p "Use site-runner to run the heat job on target <t> with grid <g>." \
     --agent site-runner -o json \
     --allowedTools 'Bash(pw workflows run:*)' --allowedTools 'Bash(pw workflows runs:*)' \
     --allowedTools 'Bash(python3 scripts/_site_query.py:*)' \

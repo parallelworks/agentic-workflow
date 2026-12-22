@@ -60,7 +60,7 @@ mcpServers:
   - heat:
       command: python3
       args: ["-I", ".agents/mcp/heat_server.py"]
-      timeout: "10m"   # pw code's default is 30s; clone+build+submit can take longer
+      timeout: "10m"   # piko's default is 30s; clone+build+submit can take longer
 ```
 
 The tools are exposed to the model as `mcp__heat__run_heat` and `mcp__heat__poll_heat`.
@@ -68,10 +68,10 @@ The tools are exposed to the model as `mcp__heat__run_heat` and `mcp__heat__poll
 ### Long jobs: how polling keeps the session alive
 A heat job can sit in the queue and run for hours (grid 1024/2048, or nodes that are
 slow to provision). The agent cannot simply wait that long in one call, because two
-pw code limits apply:
+piko limits apply:
 - **The MCP call timeout.** Each tool call must return within the server entry's
-  `timeout` (`"10m"` in the agent definition; pw code's default is 30 s).
-- **The stall limit.** pw code ends a subagent that makes no progress for 15 minutes
+  `timeout` (`"10m"` in the agent definition; piko's default is 30 s).
+- **The stall limit.** piko ends a subagent that makes no progress for 15 minutes
   (`subagent stopped making progress for 15m0s`, HANDOFF.md Q20).
 
 `poll_heat` is built to stay under both. One call polls every 30 s
@@ -85,7 +85,7 @@ Every poll is still its own logged `poll.yaml` run (`<run_id>-poll-<N>`) and a l
 
 Observed 2026-11-13: a `site-runner-mcp` delegated from the main session by a
 foreground Task (azure-cpu, grid 2048, run site-runner-mcp-azure-cpu-000015) stayed
-active in `pw code` for 4.1 hours through 34 `poll_heat` calls, and the main session
+active in `piko` for 4.1 hours through 34 `poll_heat` calls, and the main session
 waiting on it was not cut off. The Q20 cut-off happened with the run agent under
 `orchestrator-mcp` (a subagent parent), so the open question is a subagent waiting
 on a foreground Task.
@@ -172,7 +172,7 @@ The protocol was checked against modelcontextprotocol.io on 2026-10-13.
 
 ## Why it lives under `.agents/`
 The server runs as the user and its `_pw()` allowlist is the safety boundary, so
-agents must not be able to rewrite it. pw code makes any change under
+agents must not be able to rewrite it. piko makes any change under
 `<workspace>/.agents/` ask a human first, whether by file tool or shell, in every
 mode except `bypass-permissions`; in `-p` runs such a write simply fails. The same
 reasoning puts the digest hook in `.agents/hooks/`. Hook trust covers only the
@@ -221,7 +221,7 @@ hook command, not the script it runs.
 | `runs/<id>/submit.json` | Exact `pw` argv, workflow slug, job id, timestamps, status |
 | `runs/<id>/rpc.jsonl` | This run's tools/call requests and responses |
 | `runs/<id>/polls.jsonl` | One line per poll: N, workflow slug, state, raw scheduler state |
-| `runs/<id>/agent-digest.json` | Redacted summary of the agent's session (tokens, turns, tool calls), written by `.agents/hooks/agent_digest.py` from a pw code hook |
+| `runs/<id>/agent-digest.json` | Redacted summary of the agent's session (tokens, turns, tool calls), written by `.agents/hooks/agent_digest.py` from a piko hook |
 | `runs/evaluator-mcp-<t>-<N>/` | Staged poll/fetch/validate yaml + inputs, `rpc.jsonl`, `agent-digest.json` |
 | `results/evaluator-mcp-<t>-<N>/verdict.json` | The evaluation (always written, whatever the outcome) |
 | `runs/_mcp/heat-<UTC>-<pid>.jsonl` | Every JSON-RPC message in or out for one server process, including the handshake. Also mirrored to stderr |
@@ -238,8 +238,8 @@ python3 -I .agents/mcp/heat_server.py --list [target]                # list_runs
 python3 -I .agents/mcp/heat_server.py --compare <mcp_run> <shell_run> # compare_runs; claims a report dir
 ```
 
-## Using it with pw code
-1. Approve Workspace Trust at an interactive `pw code` launch in this repo.
+## Using it with piko
+1. Approve Workspace Trust at an interactive `piko` launch in this repo.
    Agent definitions and their servers are ignored until you approve, and `-p`
    runs skip unapproved config silently. Any change to an agent file asks again.
 2. Pre-approve the tools, or `-p` runs auto-deny them:
@@ -247,7 +247,7 @@ python3 -I .agents/mcp/heat_server.py --compare <mcp_run> <shell_run> # compare_
    (site-runner-mcp) or `--allowedTools mcp__heat__evaluate_run` (evaluator-mcp),
    or add them with `/permissions add`.
 3. Enable the session-summary hooks once with `/hooks trust`.
-4. Check: `/mcp` under `pw code --agent site-runner-mcp` lists `heat`; the main
+4. Check: `/mcp` under `piko --agent site-runner-mcp` lists `heat`; the main
    session's `/mcp` does not. Likewise under `--agent evaluator-mcp`, which lists
    only `evaluate_run`.
 
@@ -256,29 +256,29 @@ python3 -I .agents/mcp/heat_server.py --compare <mcp_run> <shell_run> # compare_
 |---------|-------|---------------|
 | No handshake in the trace | Protocol | `runs/_mcp/*.jsonl` |
 | `isError` / `failed` result | Tool logic | The returned result and `submit.json` |
-| No tools/call at all | Prompting or description | The pw code session |
+| No tools/call at all | Prompting or description | The piko session |
 
-## Conformance against pw code
+## Conformance against piko
 **Source:** the server trace from the error-path gate on 2026-10-13. CLI `pw` v7.122.0;
 the client identified itself as `pw-code` 1.0.0. Model `gpt-oss-20b`. Command:
-`pw code -p "... bigcluster-cpu with grid 16" --agent site-runner-mcp --allowedTools mcp__heat__run_heat`.
+`piko -p "... bigcluster-cpu with grid 16" --agent site-runner-mcp --allowedTools mcp__heat__run_heat`.
 
 **Observed sequence:** `server/discover` → `tools/list` → `prompts/list` → `tools/call`.
-pw code sent no `initialize` and no notifications.
+piko sent no `initialize` and no notifications.
 
 | Check | Observed | Spec (2026-07-28) | Verdict |
 |-------|----------|-------------------|---------|
-| Era | Modern 2026-07-28 only | — | pw code is a modern client |
+| Era | Modern 2026-07-28 only | — | piko is a modern client |
 | Probe | `server/discover` first | Optional, RECOMMENDED on stdio | Conforms |
 | `_meta` on every request | `protocolVersion`, `clientInfo`, and `clientCapabilities` (`{roots:{listChanged:true}}`) on all four requests | MUST | Conforms |
-| `initialize` / `initialized` | Never sent | Not part of the modern era | Conforms; the server's legacy branch is untested by pw code |
-| `prompts/list` | Sent, although discover advertised only `tools` | Clients are expected to use only advertised capabilities | **Divergence (minor).** The server's `-32601` is the correct reply, and pw code tolerated it silently. No accommodation was needed |
+| `initialize` / `initialized` | Never sent | Not part of the modern era | Conforms; the server's legacy branch is untested by piko |
+| `prompts/list` | Sent, although discover advertised only `tools` | Clients are expected to use only advertised capabilities | **Divergence (minor).** The server's `-32601` is the correct reply, and piko tolerated it silently. No accommodation was needed |
 | `tools/call` | `{name, arguments:{grid:16 (integer), target}, _meta}` | Matches CallToolRequest | Conforms |
 | Result handling | Accepted `resultType`, `structuredContent`, and `isError:true`; the model got the error text | Clients SHOULD pass tool errors to the model | Conforms |
 
-**Accommodations of pw code quirks in the server code:** none so far.
+**Accommodations of piko quirks in the server code:** none so far.
 
-**Not exercised by pw code:** `ping`, `notifications/cancelled`, timeouts, and
+**Not exercised by piko:** `ping`, `notifications/cancelled`, timeouts, and
 version-mismatch retry.
 
 **Re-check with v0.2.0 (2026-10-14).** Same model and client. The trace sequence is
@@ -306,7 +306,7 @@ unchanged (`server/discover` → `tools/list` → `prompts/list` (-32601) → `t
 - **Default routing:** a generic "Run the heat job on target gce-cpu…" with no
   `--agent` picked `subagent_type: "site-runner-mcp"`, which is the correct routing
   decision. The delegation itself failed: every one of the 7 attempts named the tool
-  `Task<|channel|>commentary`, a gpt-oss harmony channel tag that pw code does not
+  `Task<|channel|>commentary`, a gpt-oss harmony channel tag that piko does not
   strip.
   - The model then claimed it was submitting. Nothing was submitted.
   - The session took 24 iterations and 491k tokens.
@@ -386,7 +386,7 @@ unchanged (`server/discover` → `tools/list` → `prompts/list` (-32601) → `t
 messages, tool calls by name, and per-request token `usage`. It has no MCP
 protocol-level detail; for that, use the server trace.
 
-## `evaluate_run` checks without pw code (2026-10-15, v0.4.0)
+## `evaluate_run` checks without piko (2026-10-15, v0.4.0)
 
 Run through `--evaluate <run_id>` and over stdio, before any agent used it. The
 cloud nodes had no capacity, but poll, fetch and validate run on the login node,
@@ -667,3 +667,78 @@ dashboard:
 - `redraw` after a dashboard reset.
 
 Not yet run on the platform. The spike in HANDOFF.md lists what to confirm first.
+
+## Workshop Studio tools (v0.11.0, for `studio-launcher-mcp`)
+These tools are outside the campaign flow. They launch the locked-down workshop
+configuration of [ACTIVATE Studio](https://github.com/parallelworks/activate-studio)
+(`workflows/studio.yaml`, `workflows/studio.inputs.json`; see
+`workflows/studio.readme.md`). Ids are `studio-launcher-mcp-<cluster>-<NNNNNN>`,
+staged under `runs/<id>/` like the other tools' ids. `<cluster>` is the sites.yaml
+target name, or else the cluster name.
+
+`_pw()` now also allows three read-only verbs. Each prints a name or a list, never a
+credential:
+- `pw auth identify-platform`, for the platform host;
+- `pw auth whoami`, to turn a bare cluster name into `pw://<user>/<cluster>`;
+- `pw cluster list -o json`, to check that the cluster exists and is active.
+
+**`launch_studio(target, studio_root)`** runs these steps, in order:
+1. **Studio root check.** This runs first, so a refused root never reaches `pw`.
+   - A root in a home directory is refused with a `WARNING:` error that gives the
+     reasons from the readme: `~...`, `$HOME`/`$USER`, a relative path (it resolves
+     under home), `/home*`, `/homes`, `/root`, `/Users`, `/users`, `/u`, `/nethome`,
+     `/export/home`, `/var/home`, `/usr/home`, or this host's own home.
+   - The root must also be absolute, use only `[A-Za-z0-9._/-]`, have no `.`/`..`
+     component and not be `/`. `studio.yaml` passes `workdir` through
+     `eval "echo ..."` on the cluster, so the charset is a shell-injection guard as
+     well.
+2. **Template check.** `studio.inputs.json` must still be the locked-down
+   configuration, or the launch is refused:
+   - `posture: multi-strict` and `session_method: web`;
+   - `custom_tools: false`, `shared_chat_history: false` and `admins: ""`;
+   - empty `pw_api_key` and `oidc_client_secret`;
+   - the three paths under `/shared`.
+3. **Resource.** A `pw://<user>/<cluster>` URI is used as given. A sites.yaml target
+   name gives its `ssh_name`. Any other name becomes `pw://<whoami>/<name>`. A
+   cluster of the signed-in user must be listed and `active`. Another user's
+   (shared) cluster cannot be listed and is passed through.
+4. **Platform host.** `pw auth identify-platform` follows the same order as every
+   other `pw` call: `--platform-host`, `PW_PLATFORM_HOST`, `PW_CONTEXT`, then the
+   current context. So the host is the one the piko session runs against.
+   Scheme and trailing slash are stripped.
+5. **Inputs.** Every string in the template equal to `/shared`, or starting with
+   `/shared/`, gets `studio_root` in place of `/shared`. With `/mnt/ws`, the workdir
+   becomes `/mnt/ws/studio-admin/studio-work`. Each final path is checked again.
+   `studio.yaml` is copied unmodified. Its own `/shared` logic only fills in
+   *empty* path inputs, which the template never has.
+6. **Launch.** It runs `pw workflows run --name <id>` and waits up to 9 min. A
+   launch also succeeds when the session's endpoint (`studio-workshop`) is already
+   listed: that is the readme's "Restart". A warning in the result says so.
+
+States:
+- `ready`: the workflow completed and the endpoint is listed, matched by name or by
+  the URL `expose_session` prints after `URL from endpoint.log:`.
+- `unconfirmed`: the workflow completed but no endpoint is listed. The result
+  includes the log after that marker.
+- `starting` and `failed`.
+
+The state is recorded in `studio.json`.
+
+**`studio_status([run_id])`** is read-only. It refreshes `studio.json` and re-checks
+every 20 s for up to 7 min while the workflow is running. With no run id it checks
+the newest launch.
+
+There is no stop tool. Stopping is the readme's Cleanup run
+(`session_method: cleanup`), which a human runs.
+
+Debug the inputs without launching (runs only the read-only queries):
+`python3 -I .agents/mcp/heat_server.py --studio-inputs <target> <studio_root>`.
+
+Tested on 2026-12-15:
+- `--studio-inputs` against the live CLI. It resolved `labgpu` and a `pw://` URI,
+  read the host `activate.parallel.works`, and refused an `off` cluster, an unknown
+  cluster and a `/home` root.
+- The MCP path, under a fake `pw`: `tools/list`, a `~/studio` rejection with no
+  `pw` call, and a `ready` launch whose staged `studio.yaml` is byte-identical.
+
+Not yet launched on a real cluster.

@@ -8,7 +8,7 @@ Docker volume (i.e. persistent storage) that is mounted
 to the Ollama container to store model weights even after
 the containers are shut down and destroyed.
 
-The goal is to run a harness (i.e. `pw code`) inside the
+The goal is to run a harness (i.e. `piko`) inside the
 JupyterLab container using a local LLM that is being
 served from the Ollama container.
 
@@ -63,7 +63,7 @@ After the containers are running, you can run
 docker compose logs jupyter
 ```
 to get the login URL of the JupyterLab container which is
-the place where the user will run `pw code` (or other harnesses).
+the place where the user will run `piko` (or other harnesses).
 Once inside a terminal session in the JupyterLab container, run
 ```
 curl http://ollama:11434/v1/models
@@ -91,7 +91,7 @@ with 16GB RAM).
 ### Keeping $HOME in the JupyterLab container
 
 Only `~/work` is on the host disk. Everything else in `/home/jovyan`
-(Claude Code transcripts in `~/.claude`, `pw code` sessions in
+(Claude Code transcripts in `~/.claude`, `piko` sessions in
 `~/.local/state/pw`, `~/bin`, dotfiles) is kept in the `jupyter-home`
 Docker volume, so it survives `docker compose down`, a newer image, or
 a change to the compose file. A plain stop/start (e.g. a reboot) keeps
@@ -117,12 +117,12 @@ docker compose up -d jupyter
 ```
 `tar -p` keeps the jovyan ownership and permissions (including the
 0700 directories and 0600 files). Recreating the container ends any
-`pw code` or Claude Code session running inside it.
+`piko` or Claude Code session running inside it.
 
 ### Quick tests of the model directly from Ollama
 
 Try both a normal chat and a tool calling request  before 
-starting `pw code` to verify the container infrastrucutre 
+starting `piko` to verify the container infrastrucutre 
 is running reliably. For the first test, does the model serve
 and respond?
 ```
@@ -161,14 +161,14 @@ because the model was not asked to generate any text, it was
 asked to call a tool. Finally, the reasoning is algined with what
 the model was asked to do and what it actually did. 
 
-### Starting `pw code`
+### Starting `piko`
 
-The harness, `pw code` is delivered as part of the PW CLI. Instructions
+The harness, `piko` is delivered as part of the PW CLI. Instructions
 for downloading and authenticating to the PW CLI are [here](https://parallelworks.com/docs/cli#manual-installation).
 
-Currently, `pw code` requires authentication to ACTIVATE and can then
+Currently, `piko` requires authentication to ACTIVATE and can then
 access AI models. To send a locally running AI model (i.e. the model
-in Ollama running on my laptop) to ACTIVATE and thus use it in `pw code`,
+in Ollama running on my laptop) to ACTIVATE and thus use it in `piko`,
 I need to install and authenticate to the PW CLI in the **Ollama** container
 by running the PW CLI set up commands via `docker compose exec ollama /bin/bash`
 and then using this PW CLI command to send the model to the platfrom **from 
@@ -176,4 +176,4 @@ inside the Ollama container**
 ```
 pw endpoint http --openai --name my-llm 11434
 ```
-then use it in platform chat or `pw code` whereever you happen to be.
+then use it in platform chat or `piko` whereever you happen to be.

@@ -1,8 +1,8 @@
 # Facilitator Guide
 
 A ~2-hour workshop. Three exercises across the four agents, each driven by asking
-`pw code` in plain language and letting it delegate to the custom agents. Times
-are guidance for a group that has `pw code` working and `sites.yaml` filled in.
+`piko` in plain language and letting it delegate to the custom agents. Times
+are guidance for a group that has `piko` working and `sites.yaml` filled in.
 
 ## Before the session (facilitator checklist)
 
@@ -67,7 +67,7 @@ Frame the three ideas participants need:
 
 **Goal:** decide placement from real signals, not guesses.
 
-Ask `pw code`:
+Ask `piko`:
 
 > "Ask the capacity-analyst which target I should use for a GPU run, and which
 > for a CPU job right now."
@@ -90,7 +90,7 @@ What to watch for:
 
 **Goal:** run the same study across the fleet with one request.
 
-Ask `pw code`:
+Ask `piko`:
 
 > "Use the campaign-orchestrator to run `campaigns/grid-sweep.yaml`."
 
@@ -115,7 +115,7 @@ target or a grid size is a data change, not a code change.
 **Goal:** once the runs are done, prove (or disprove) that the clusters reproduce
 the same solution, and compare their run times — in one evaluation.
 
-Ask `pw code`:
+Ask `piko`:
 
 > "Now have the evaluator fetch and validate all the completed runs, and report
 > portability and performance."

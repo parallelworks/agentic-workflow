@@ -1,17 +1,17 @@
-# session_tools: read `pw code` session transcripts
+# session_tools: read `piko` session transcripts
 
 Small stdlib-only Python 3.9 scripts for a HUMAN (or a Claude Code session
-helping one) to check what `pw code` agents actually did. They were used to
+helping one) to check what `piko` agents actually did. They were used to
 find out whether the main session delegated, to which agent, what each
 subagent ran, and what it cost, and to compare that with what the agents
-reported. They are not for `pw code` agents: per AGENTS.md, no agent reads the
+reported. They are not for `piko` agents: per AGENTS.md, no agent reads the
 session store.
 
 Transcripts live in `~/.local/state/pw/code-sessions/`:
 `<session_id>.jsonl` for a session, and `<session_id>/subagents/agent-task-N.jsonl`
 for each delegated subagent. Only these `.jsonl` files are read; never point the
 tools at `*.log` files (secrets policy). A session id looks like
-`20261016-234917-3d6aec1e`; `pw code -o json` prints it as `session_id`.
+`20261016-234917-3d6aec1e`; `piko -o json` prints it as `session_id`.
 
 | Script | Use it to | Example |
 |---|---|---|

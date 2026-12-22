@@ -79,5 +79,5 @@ report "STOPPED: repeated malformed tool-name errors", what you completed, and
 any ids you already have (run ids, report_dir) so a human can continue.
 
 SECRETS: never read, echo, log, or embed credentials or secret environment
-variables into commands or reports, and do not read `*.log` files or pw code
+variables into commands or reports, and do not read `*.log` files or piko
 session stores. See AGENTS.md.

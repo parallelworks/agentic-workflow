@@ -7,7 +7,7 @@ services:
     # timeout errors in the chat interface if
     # using limited (i.e. laptop) hardware.
     # OLLAMA_CONTEXT_LENGTH: Ollama's default context window silently
-    # truncates pw code's prompts (system prompt + tool definitions are
+    # truncates piko's prompts (system prompt + tool definitions are
     # ~8-9k tokens even for a small agent), so the model never sees its tools.
     environment:
       - OLLAMA_KEEP_ALIVE=-1
@@ -19,12 +19,12 @@ services:
     volumes:
       - ollama-models:/root/.ollama
     #-----------------------No ports config option--------------------------------
-    # No "ports:" needed — only pw code (in the jupyter container) talks to it,
+    # No "ports:" needed — only piko (in the jupyter container) talks to it,
     # and they share the compose network. Add "ports: [11434:11434]" only if you
     # also want to reach it from the WSL host directly (e.g. for curl testing).
     #---------------------Studio ports config option------------------------------
     # Published on 127.0.0.1 only, for ACTIVATE Studio running in WSL (and curl
-    # testing). pw code in the jupyter container still uses http://ollama:11434
+    # testing). piko in the jupyter container still uses http://ollama:11434
     # over the compose network.
     # -----------------------------------------------------------------------------
     ports:
@@ -38,7 +38,7 @@ services:
     ports:
       - "127.0.0.1:8888:8888"
     # jupyter-home keeps the rest of $HOME (Claude Code transcripts in ~/.claude,
-    # pw code sessions in ~/.local/state/pw, ~/bin, dotfiles) when the container
+    # piko sessions in ~/.local/state/pw, ~/bin, dotfiles) when the container
     # is recreated (docker compose down, a newer image, a config change). Without
     # it they live only in the container's writable layer. An empty volume is
     # filled from the image's /home/jovyan on first use, with jovyan ownership;

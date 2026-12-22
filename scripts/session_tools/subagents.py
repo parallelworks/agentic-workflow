@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""subagents.py — summarize every subagent a pw code session delegated to.
+"""subagents.py — summarize every subagent a piko session delegated to.
 
 Usage: subagents.py <session-id>
 

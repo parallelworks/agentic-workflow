@@ -1,7 +1,7 @@
-# pw code HPC Fleet Workshop
+# piko HPC Fleet Workshop
 
 A hands-on workshop showing how a fleet of custom agents in
-[`pw code`](https://parallelworks.com/docs/ai/code/custom-agents) work together
+[`piko`](https://parallelworks.com/docs/ai/code/custom-agents) work together
 to drive simulation and modeling across a fleet of HPC clusters — where a
 "site" is a Slurm or PBS cluster reached over `pw ssh`. A target with
 `scheduler: none` skips the batch system and runs the job directly on the
@@ -12,7 +12,7 @@ cluster (its scheduler directives, CPU/GPU mode, and rank count). One cluster ca
 have several targets, so a machine with both CPU and GPU nodes is just two
 targets sharing one `pw ssh` name, and nothing is auto-selected.
 
-Participants clone this repo, point it at their clusters, and use `pw code` to:
+Participants clone this repo, point it at their clusters, and use `piko` to:
 
 1. **Orchestrate** a simulation campaign across sites.
 2. **Analyze portability** by running the same workload on heterogeneous
@@ -27,9 +27,9 @@ to make portability and capacity questions concrete.
 
 ## What's an agent here, exactly?
 
-In `pw code`, a *custom agent* is a markdown file (`.agents/agents/*.md`) with
+In `piko`, a *custom agent* is a markdown file (`.agents/agents/*.md`) with
 YAML frontmatter and a specialization prompt. There is no orchestrator program —
-coordination happens *inside* `pw code`: the main agent reads each definition's
+coordination happens *inside* `piko`: the main agent reads each definition's
 `description` and delegates work to the right subagent. This repo ships seven:
 
 | Agent | Role |
@@ -70,7 +70,7 @@ kept for comparison but are no longer used.
 ## Repository tour
 
 ```
-AGENTS.md                    project instructions pw code reads every session
+AGENTS.md                    project instructions piko reads every session
 .agents/
   agents/*.md                the custom agent definitions
   mcp/heat_server.py         stdlib-only MCP server: run_heat + poll_heat, evaluate_run,
@@ -99,7 +99,7 @@ scripts/
   submit.sh poll.sh fetch.sh capacity.sh   LEGACY pw ssh wrappers (kept for
                              comparison; agents no longer use these)
   _site_query.py             reads one field of one target from sites.yaml
-  session_tools/             for HUMANS, not agents: read pw code session
+  session_tools/             for HUMANS, not agents: read piko session
                              transcripts to check what agents actually did —
                              delegation (Task calls, subagent_type), each
                              subagent's commands and polls, denied/garbled
@@ -157,7 +157,7 @@ WORKSHOP.md                  facilitator guide: three exercises, timed
    ```
    pw workflows run --dry-run workflows/capacity.yaml
    ```
-4. **Launch `pw code`** in this workspace and approve the project definitions.
+4. **Launch `piko`** in this workspace and approve the project definitions.
    The agents will stage runs under `./runs/` and drive clusters through
    `pw workflows run` (see `AGENTS.md` for the full procedure).
 5. **Work through `WORKSHOP.md`** — three exercises across the four agents.
