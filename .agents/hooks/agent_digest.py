@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""agent_digest.py — write a REDACTED digest of a run agent's pw code session into
+"""agent_digest.py — write a REDACTED digest of a run agent's piko session into
 the run's staging dir, so compare-agents can compare agents without reading the
-pw code session store.
+piko session store.
 
-Runs as a pw code hook (configured in .agents/settings.json; needs `/hooks trust`):
+Runs as a piko hook (configured in .agents/settings.json; needs `/hooks trust`):
   SubagentStop  payload gives agent_type + agent_transcript_path (delegated agents)
-  SessionEnd    payload gives transcript_path (e.g. `pw code --agent site-runner-mcp`)
+  SessionEnd    payload gives transcript_path (e.g. `piko --agent site-runner-mcp`)
 and reads the hook payload JSON on stdin. Also usable by hand to backfill:
   python3 -I .agents/hooks/agent_digest.py --transcript <session.jsonl> [--agent NAME]
 It lives under .agents/ because hook trust covers only the hook COMMAND, not this
-file; pw code makes every agent edit under .agents/ ask a human first.
+file; piko makes every agent edit under .agents/ ask a human first.
 
 Writes runs/<id>/agent-digest.json for every run or evaluation the session CREATED:
   - site-runner-mcp: a run_heat result carrying the run_id
@@ -33,8 +33,8 @@ only for the heat MCP tools, for allowlisted workflow-related Bash commands, and
 for Task's `subagent_type` and `background` (its prompt stays redacted); every
 other argument is replaced by "<redacted>". Tool results are reduced to an
 ok/error flag (plus status/state for the heat tools; a heat call fails only on
-status rejected, failed, not_ready or unconfirmed). The only result text kept is an error pw
-code itself writes (`Error: unknown tool "..."`, `Error executing Task: ...`),
+status rejected, failed, not_ready or unconfirmed). The only result text kept is an error
+piko itself writes (`Error: unknown tool "..."`, `Error executing Task: ...`),
 truncated to 300 characters, so a refused delegation can be diagnosed without
 reading the session store.
 
@@ -64,13 +64,13 @@ PATH_KEYS = ("file_path", "path", "pattern")
 # success, so a new read-only tool is not miscounted as a failure.
 HEAT_FAILED = ("rejected", "failed", "not_ready", "unconfirmed")
 SUBAGENT_TYPE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-# Errors pw code itself writes about a call (never tool output or message text);
+# Errors piko itself writes about a call (never tool output or message text);
 # only these are copied, truncated, into the digest.
 UNKNOWN_TOOL_ERROR = re.compile(r'^Error: unknown tool "[^"\n]{1,200}"$')
 TASK_ERROR = re.compile(r'^Error executing Task: [^\n]+$')
 ERROR_CHARS = 300
 MCP_ERROR_PREFIX = "MCP tool error: "
-# Session and agent ids pw code puts in hook payloads (e.g. 20261111-132318-cc93370d,
+# Session and agent ids piko puts in hook payloads (e.g. 20261111-132318-cc93370d,
 # agent-task-9). Only values of this shape are copied into hooks.jsonl.
 HOOK_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 HOOK_REASON = re.compile(r"^[a-z_-]{1,40}$")
@@ -129,7 +129,7 @@ def _result_info(tool, content):
                                           and len(text) <= 2 * ERROR_CHARS):
         info["error"] = text[:ERROR_CHARS]
     if tool.startswith("mcp__heat__"):
-        # pw code prefixes a result the server marked isError with this text; the
+        # piko prefixes a result the server marked isError with this text; the
         # JSON after it still carries status and run_id.
         if text.startswith(MCP_ERROR_PREFIX):
             info["ok"] = False
@@ -261,7 +261,7 @@ def main():
         if path and os.path.isfile(path):
             written = write(path, payload.get("agent_type"), payload.get("hook_event_name"))
         # Breadcrumb: proves the hook fired. Key names, plus the session and agent
-        # ids when they have the expected shape; no other payload values. pw code
+        # ids when they have the expected shape; no other payload values. piko
         # fires SessionEnd only for interactive sessions, so a SessionEnd line with
         # its session_id marks that session (and every digest from it) interactive.
         ids = {k: payload[k] for k in ("session_id", "agent_id")

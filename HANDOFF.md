@@ -34,11 +34,11 @@ siblings. Test results are in `results/agent-summary.md`.
    - An agent that creates no run id gets no digest.
    - The main session's own cost is never captured.
    - Digests leave out the session-naming request and `cached_tokens`, so a
-     digest total is a few hundred tokens below the `pw code -o json` total.
+     digest total is a few hundred tokens below the `piko -o json` total.
 
    Possible fix: have the hook also write a per-session digest under
    `runs/_mcp/`.
-3. **Questions for the pw developers** (pw code v7.131.0, gpt-oss-20b on vLLM).
+3. **Questions for the pw developers** (piko v7.131.0, gpt-oss-20b on vLLM).
    Q7 was asked on 2026-11-09; the answer is pending.
 
    *Tool calling with gpt-oss on vLLM*

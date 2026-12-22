@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""session_summary.py — one pw code session's cost and tool-call health.
+"""session_summary.py — one piko session's cost and tool-call health.
 
-Usage: session_summary.py <session-id | result.json from `pw code -o json`> [-v]
+Usage: session_summary.py <session-id | result.json from `piko -o json`> [-v]
 
 Prints iterations and tokens (from the -o json result when given, else summed
 from the transcript), the models used, the number of tool calls, malformed tool

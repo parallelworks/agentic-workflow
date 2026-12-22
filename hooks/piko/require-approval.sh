@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# require-approval.sh  —  pw code PreToolUse gate
+# require-approval.sh  —  piko PreToolUse gate
 #
 # Blocks four classes of Bash command until YOU explicitly approve them:
 #   1. git state changes:  git add / commit / push  (and a few close cousins)
@@ -13,19 +13,19 @@
 #                          — deleting a named child underneath is still allowed
 #
 # HOW IT BLOCKS: on a match it writes a reason to stderr and exits 2. The
-# pw code hooks docs state that for a `command` hook, exit code 2 blocks a
+# piko hooks docs state that for a `command` hook, exit code 2 blocks a
 # blockable event, and PreToolUse is blockable. This gate deliberately uses
 # exit 2 rather than JSON output so that it cannot fail open.
 #
 # "APPROVAL" MODEL: the gate DENIES by default. To allow a specific blocked
 # command, approve it out-of-band by setting an environment variable when you
-# launch pw code (see APPROVAL below), then let the agent retry.
+# launch piko (see APPROVAL below), then let the agent retry.
 #
 # FAIL-CLOSED: if the input can't be parsed into a command, the hook blocks
 # rather than allowing an unchecked command through. jq is used when present;
 # a sed fallback covers hosts without it.
 #
-# ASSUMPTION TO VERIFY: the pw code docs say payload fields are snake_case but
+# ASSUMPTION TO VERIFY: the piko docs say payload fields are snake_case but
 # do not document the Bash tool's input schema. This script assumes the same
 # shape as other harnesses: .tool_name == "Bash" and .tool_input.command. If every
 # Bash call gets blocked with "empty Bash command string", that assumption is
@@ -34,7 +34,7 @@
 
 set -uo pipefail
 
-# ---- APPROVAL SWITCHES (set when launching pw code) -------------------------
+# ---- APPROVAL SWITCHES (set when launching piko) -------------------------
 # Either PW_APPROVE_* or the original CLAUDE_APPROVE_* names are accepted, so
 # the same habit works with both tools.
 #   Approve git writes:            PW_APPROVE_GIT=1    (or CLAUDE_APPROVE_GIT=1)
@@ -81,7 +81,7 @@ fi
 
 # If we somehow got no command string, fail closed for Bash specifically.
 if [[ -z "$command" ]]; then
-  echo "require-approval hook (pw code): empty Bash command string; blocking to fail safe." >&2
+  echo "require-approval hook (piko): empty Bash command string; blocking to fail safe." >&2
   echo "If this happens on every command, relaunch with PW_HOOK_DEBUG=1 and inspect /tmp/pw-hook-payload.json." >&2
   exit 2
 fi
@@ -148,7 +148,7 @@ fi
 # Blocks deleting the CONTAINER itself (rm -rf ~/pw/jobs), not a named child
 # underneath it (rm -rf ~/pw/jobs/my-run is fine).
 #
-# The pw code config dirs are protected so an agent can't remove this hook or
+# The piko config dirs are protected so an agent can't remove this hook or
 # its settings with a recursive delete.
 PROTECTED_DIRS=(
   "$HOME/pw/jobs"

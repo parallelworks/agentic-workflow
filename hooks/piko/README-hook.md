@@ -1,9 +1,9 @@
-# PreToolUse approval gate for pw code
+# PreToolUse approval gate for piko
 
 A `PreToolUse` hook that **blocks git state-changes (`git add`/`commit`/`push`
 and friends), test runs, `pw ssh` remote-shell invocations, and recursive
 deletes of shared container directories until you explicitly approve them.**
-It is enforced by `pw code` itself (exit code 2), not merely suggested to the
+It is enforced by `piko` itself (exit code 2), not merely suggested to the
 model, so it holds regardless of what the agent decides to do.
 
 Reference: https://parallelworks.com/docs/ai/code/hooks
@@ -44,7 +44,7 @@ Then add the hook to the **vendor-neutral user settings file**,
 exactly the contents of `settings-hook-snippet.json`. If it exists, add the
 `PreToolUse` matcher group to its `"hooks"` block.
 
-> Why this file: pw code also has `~/.config/pw/code.json`, which is seeded
+> Why this file: piko also has `~/.config/pw/code.json`, which is seeded
 > from `~/.config/agents/settings.json` on first access. Hooks are always read
 > live from the vendor-neutral file, so the gate keeps working there.
 >
@@ -56,17 +56,17 @@ exactly the contents of `settings-hook-snippet.json`. If it exists, add the
 
 ## Load it
 
-pw code does not watch settings files. After editing, either start a new
-`pw code` run or run `/hooks reload` in the current session.
+piko does not watch settings files. After editing, either start a new
+`piko` run or run `/hooks reload` in the current session.
 
 ## Verify it loaded (do this once after install)
 
 1. **`/hooks`** — you should see a `PreToolUse` entry, matcher `Bash`, type
    `command`, timeout 10s, sourced from `~/.config/agents/settings.json`,
    pointing at `require-approval.sh`. Confirm it is listed **once**.
-2. **Confirm the payload shape.** The pw code docs don't document the Bash
+2. **Confirm the payload shape.** The piko docs don't document the Bash
    tool's input fields; this script assumes `.tool_input.command`. Launch with
-   `PW_HOOK_DEBUG=1 pw code`, ask the agent to run `ls`, then inspect
+   `PW_HOOK_DEBUG=1 piko`, ask the agent to run `ls`, then inspect
    `/tmp/pw-hook-payload.json`. If every Bash call is blocked with
    "empty Bash command string", the field name differs; update the extractor.
 3. **Block path (git).** Ask the agent to run `git status && git add -n .`.
@@ -76,11 +76,11 @@ pw code does not watch settings files. After editing, either start a new
    `rm -rf ~/pw/jobs/my-run` should not be.
 6. **Allow path.** Ask it to run `ls`. It should proceed normally.
 
-In the default `accept-edits` permission mode, pw code also prompts you before
+In the default `accept-edits` permission mode, piko also prompts you before
 each shell command. The hook runs before that prompt; a blocked command never
 reaches it.
 
-You can also test the script directly without pw code:
+You can also test the script directly without piko:
 
 ```bash
 echo '{"tool_name":"Bash","tool_input":{"command":"git add ."}}' \
@@ -91,7 +91,7 @@ echo '{"tool_name":"Bash","tool_input":{"command":"ls"}}' \
 
 ## How to approve a blocked command
 
-The gate is deny-by-default. Approval is set in the environment `pw code` is
+The gate is deny-by-default. Approval is set in the environment `piko` is
 launched with (either `PW_APPROVE_*` or the original `CLAUDE_APPROVE_*` names):
 
 - Git writes:              `PW_APPROVE_GIT=1`
@@ -100,7 +100,7 @@ launched with (either `PW_APPROVE_*` or the original `CLAUDE_APPROVE_*` names):
 - Protected-dir rm:        `PW_APPROVE_RM=1`
 - Everything (escape):     `PW_APPROVE_ALL=1`
 
-Pattern: exit pw code, relaunch with e.g. `PW_APPROVE_TESTS=1 pw code`, let
+Pattern: exit piko, relaunch with e.g. `PW_APPROVE_TESTS=1 piko`, let
 the action run, then relaunch without it to re-arm the gate. The agent cannot
 grant itself approval: an `export` inside its Bash call never reaches the
 already-running hook's parent environment.

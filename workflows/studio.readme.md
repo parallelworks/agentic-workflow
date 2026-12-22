@@ -16,7 +16,7 @@ Everyone uses the same Studio, but each person is identified separately, and the
 | --- | --- |
 | **Identity** | The ACTIVATE session proxy forwards a short-lived signed token (`X-PW-User-Token`, `sub: user:<username>`) with every request. The Studio checks it against the platform's keys. Sign-in is required: requests without a valid token are refused. |
 | **AI models** | Each participant connects their own provider in **Settings → Accounts**: either **Sign in with ACTIVATE** (the gateway models on their own account) or their own **OpenAI-compatible endpoint** and key. The strict posture never falls back to the deployment's model endpoint or credential. Without their own provider, chat tells them to connect one. |
-| **Platform actions** | My library, buckets, workflows, desktops and pw code run on the participant's own ACTIVATE sign-in or key. The Studio's own ACTIVATE credential is never used for a person. |
+| **Platform actions** | My library, buckets, workflows, desktops and piko run on the participant's own ACTIVATE sign-in or key. The Studio's own ACTIVATE credential is never used for a person. |
 | **Chats** | Each conversation belongs to its author and isn't visible to others (`shared_chat_history: false`). |
 | **Saved credentials** | Kept per user in the Studio's encrypted store in the index directory. |
 | **My library** | Each participant's own folder on the cluster, read and written as that participant, through their own ACTIVATE access. This needs the cluster to be shared with their group. |
@@ -36,7 +36,7 @@ This deployment can't run without ACTIVATE.
 - **Sign-in:** user identity comes only from the token the proxy forwards (`AUTH_JWKS_URL` = `https://<platform_host>/api/platform/keys`). Without ACTIVATE there's no sign-in, and the strict posture refuses everyone.
 - **Endpoint registration:** `pw endpoints http` uses the administrator's **pw CLI sign-in on the cluster** (`pw_api_key` is left empty on purpose, so no key sits in a file).
 - **Models:** participants usually sign in with ACTIVATE to use its AI gateway. An outside OpenAI-compatible endpoint also works, but only after they've reached the Studio through ACTIVATE.
-- **Participant access to the cluster:** My library and pw code need the cluster to be shared with the workshop group on ACTIVATE.
+- **Participant access to the cluster:** My library and piko need the cluster to be shared with the workshop group on ACTIVATE.
 
 **On the cluster before each launch** (as the administrator):
 
@@ -57,7 +57,7 @@ The ACTIVATE warning that "session sharing allows other users to act as your use
 
 - Participants are identified as themselves, never as the administrator. The proxy token carries no credentials.
 - The administrator's ACTIVATE credential runs nothing on a participant's behalf.
-- No shell runs as the administrator: on a Studio with sign-in, the host's own pw code isn't offered to anyone.
+- No shell runs as the administrator: on a Studio with sign-in, the host's own piko isn't offered to anyone.
 - **Custom tools are off** (`custom_tools: false`). A custom tool runs commands as the administrator's account and could read everyone's chats and saved sign-ins. Keep it off.
 - Only the administrator can change settings.
 

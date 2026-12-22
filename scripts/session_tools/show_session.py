@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""show_session.py — print one pw code transcript in time order.
+"""show_session.py — print one piko transcript in time order.
 
 Usage: show_session.py <session-id | path/to/transcript.jsonl> [width]
 

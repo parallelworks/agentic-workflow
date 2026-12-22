@@ -86,7 +86,7 @@ Debug (no MCP):
         prints the studio.inputs.json launch_studio would stage (runs only the
         read-only pw auth/cluster queries); stages and runs nothing
 
-It lives under .agents/ because pw code makes every agent edit there ask a human
+It lives under .agents/ because piko makes every agent edit there ask a human
 first (fails in -p), so no agent can rewrite the server or its _site_query.py.
 
 Protocol: hand-rolled JSON-RPC 2.0 over newline-delimited stdio, Python 3.9
@@ -98,8 +98,8 @@ DUAL-ERA per the MCP spec (verified against modelcontextprotocol.io, 2026-10-13)
                              server/discover MUST be implemented.
 Every message received and sent is traced to runs/_mcp/heat-<UTC>-<pid>.jsonl and
 stderr (never stdout, which carries only MCP messages). Any accommodation of
-pw code behavior the spec does not describe is marked with a "spec says X; pw
-code does Y" comment.
+piko behavior the spec does not describe is marked with a "spec says X;
+piko does Y" comment.
 
 Constraints enforced in code: the ONLY cluster action is `pw workflows run`
 (plus read-only `pw workflows runs view|logs` to read a run's outcome, read-only
@@ -125,7 +125,7 @@ MODERN_VERSIONS = ["2026-07-28"]
 LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 
-HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/.agents/mcp (pw code-protected)
+HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/.agents/mcp (piko-protected)
 REPO = os.path.dirname(os.path.dirname(HERE))
 SITES = os.path.join(REPO, "sites", "sites.yaml")
 # The server only ever EXECUTES the protected copy next to it: agents cannot edit
@@ -150,7 +150,7 @@ POLL_INTERVAL_SECONDS = 30
 RUN_ID_RE = re.compile(r"^%s-[A-Za-z0-9._-]+-\d{6}$" % re.escape(AGENT_NAME))
 TERMINAL = ("completed", "error", "canceled", "cancelled", "failed")
 
-# Model-facing text names tools as pw code exposes them: mcp__<server>__<tool>,
+# Model-facing text names tools as piko exposes them: mcp__<server>__<tool>,
 # with the server registered as "heat" in both MCP agents' mcpServers. A small
 # model called the bare name (evaluate_run) when its prompt used it.
 RUN_INSTRUCTIONS = (
@@ -190,7 +190,7 @@ PREP_INSTRUCTIONS = (
 def _instructions():
     served = [t["name"] for t in TOOLS]
     if "load_campaign" in served:
-        # orchestrator-mcp: its server also serves the subagents' tools (pw code only
+        # orchestrator-mcp: its server also serves the subagents' tools (piko only
         # lets a subagent use tools its parent's session has), but the orchestrator
         # itself must delegate, so it never gets the run/eval instructions.
         return CAMPAIGN_INSTRUCTIONS + (

@@ -1,6 +1,6 @@
 #!/bin/bash
 #==============================
-# Deploy the pw code PreToolUse hook
+# Deploy the piko PreToolUse hook
 # based on the instructions
 # in README-hook.md.
 # Run from this directory.
@@ -24,7 +24,7 @@ cp -iv require-approval.sh "$HOOK_DIR/require-approval.sh"
 chmod +x "$HOOK_DIR/require-approval.sh"
 
 # Add the hook to the vendor-neutral user settings file.
-# pw code always reads hooks live from this file, even
+# piko always reads hooks live from this file, even
 # after ~/.config/pw/code.json has been seeded from it.
 if [[ ! -f "$SETTINGS" ]]; then
   echo "Creating $SETTINGS from settings-hook-snippet.json"
@@ -54,4 +54,4 @@ if [[ -f "$PW_SETTINGS" ]] && grep -q 'require-approval.sh' "$PW_SETTINGS"; then
 fi
 
 echo
-echo "Done. In a running pw code session, run /hooks reload, then /hooks to verify."
+echo "Done. In a running piko session, run /hooks reload, then /hooks to verify."
